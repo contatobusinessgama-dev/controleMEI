@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -20,8 +20,6 @@ import {
   MessageSquare,
   Copy,
   ArrowRightCircle,
-  Mic,
-  MicOff,
   Search,
   Trash2,
   CopyPlus,
@@ -54,7 +52,13 @@ import {
   onlyDigits,
   parseCurrencyInput,
 } from '../utils/br';
-import { generateQuotePdf } from '../utils/quotePdf';
+import {
+  formatQuoteQuantity,
+  formatStructuredQuoteDescription,
+  generateQuotePdf,
+  parseQuoteQuantity,
+  parseStructuredQuoteDescription,
+} from '../utils/quotePdf';
 
 const quoteSchema = z.object({
   cliente_nome: z.string().trim().min(2, 'Informe o nome do cliente.').max(160),
@@ -66,8 +70,10 @@ const quoteSchema = z.object({
     .max(160)
     .refine((v) => !v || z.string().email().safeParse(v).success, 'E-mail inválido.'),
   cliente_endereco: z.string().trim().max(240).optional(),
-  descricao: z.string().trim().min(5, 'Informe a descrição do orçamento.').max(8000),
-  valor_total: z.number().min(0, 'O valor não pode ser negativo.'),
+  quantidade: z.number().positive('Informe uma quantidade maior que zero.'),
+  descricao: z.string().trim().min(2, 'Informe a descrição do serviço ou produto.').max(7800),
+  valor_unitario: z.number().min(0, 'O valor unitário não pode ser negativo.'),
+  valor_total: z.number().min(0, 'O valor total não pode ser negativo.'),
   desconto: z.number().min(0, 'O desconto não pode ser negativo.'),
   validade_dias: z.number().int().min(1, 'Validade mínima de 1 dia.').max(365),
   prazo_execucao: z.string().trim().max(200).optional(),
@@ -100,26 +106,6 @@ const QUOTE_STATUS_META: Record<
   },
 };
 
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start: () => void;
-  stop: () => void;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-};
-
-function getSpeechRecognitionConstructor(): (new () => SpeechRecognitionLike) | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
-
 export function QuotesPage() {
   const { user, authReady } = useAuth();
   const { profile } = useBusinessProfile();
@@ -135,7 +121,9 @@ export function QuotesPage() {
   const [clienteDocumento, setClienteDocumento] = useState('');
   const [clienteEmail, setClienteEmail] = useState('');
   const [clienteEndereco, setClienteEndereco] = useState('');
+  const [quantidadeInput, setQuantidadeInput] = useState('1');
   const [descricao, setDescricao] = useState('');
+  const [valorUnitarioInput, setValorUnitarioInput] = useState('');
   const [valorInput, setValorInput] = useState('');
   const [descontoInput, setDescontoInput] = useState('');
   const [validadeDias, setValidadeDias] = useState('7');
@@ -145,32 +133,6 @@ export function QuotesPage() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [mobileView, setMobileView] = useState<'form' | 'preview'>('form');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
-
-  const SpeechCtor = useMemo(() => getSpeechRecognitionConstructor(), []);
-  const supportsMediaRecorder = useMemo(
-    () =>
-      typeof window !== 'undefined' &&
-      typeof MediaRecorder !== 'undefined' &&
-      Boolean(navigator.mediaDevices?.getUserMedia),
-    []
-  );
-  const canDictate = supportsMediaRecorder || Boolean(SpeechCtor);
-  const [isListening, setIsListening] = useState(false);
-  const [isTranscribing, setIsTranscribing] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-
-  useEffect(() => {
-    return () => {
-      recognitionRef.current?.stop();
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-    };
-  }, []);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | QuoteStatus>('todos');
@@ -236,6 +198,11 @@ export function QuotesPage() {
     return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
   }, [editingNumero, quotes]);
 
+  const quantidadeNum = useMemo(() => parseQuoteQuantity(quantidadeInput), [quantidadeInput]);
+  const valorUnitarioNum = useMemo(
+    () => parseCurrencyInput(valorUnitarioInput),
+    [valorUnitarioInput]
+  );
   const valorTotalNum = useMemo(() => parseCurrencyInput(valorInput), [valorInput]);
   const descontoNum = useMemo(() => parseCurrencyInput(descontoInput), [descontoInput]);
   const valorFinalNum = Math.max(0, valorTotalNum - descontoNum);
@@ -265,7 +232,9 @@ export function QuotesPage() {
     setClienteDocumento('');
     setClienteEmail('');
     setClienteEndereco('');
+    setQuantidadeInput('1');
     setDescricao('');
+    setValorUnitarioInput('');
     setValorInput('');
     setDescontoInput('');
     setValidadeDias('7');
@@ -274,173 +243,27 @@ export function QuotesPage() {
     setFormErrors({});
   };
 
-  const startSpeechFallback = () => {
-    if (!SpeechCtor) {
-      showToast({
-        title: 'Captura de áudio indisponível',
-        description: 'Seu navegador não suporta gravação ou reconhecimento de voz.',
-        variant: 'warning',
-      });
-      return;
+  const handleQuantidadeChange = (raw: string) => {
+    const sanitized = raw.replace(/[^0-9.,]/g, '');
+    setQuantidadeInput(sanitized);
+    const qty = parseQuoteQuantity(sanitized);
+    const unit = parseCurrencyInput(valorUnitarioInput);
+    if (qty > 0 && unit > 0) {
+      const total = Math.round(qty * unit * 100) / 100;
+      setValorInput(numberToCurrencyInput(total));
     }
-
-    const recognition = new SpeechCtor();
-    recognition.lang = 'pt-BR';
-    recognition.continuous = true;
-    recognition.interimResults = false;
-
-    recognition.onresult = (event) => {
-      let transcript = '';
-      for (let i = 0; i < event.results.length; i++) {
-        const chunk = event.results[i]?.[0]?.transcript ?? '';
-        if (chunk) transcript += `${chunk} `;
-      }
-      const clean = transcript.trim();
-      if (clean) {
-        setDescricao((prev) => (prev.trim() ? `${prev.trim()}\n${clean}` : clean));
-      }
-    };
-    recognition.onerror = () => {
-      setIsListening(false);
-      showToast({
-        title: 'Não foi possível capturar áudio',
-        description: 'Verifique a permissão de microfone do navegador.',
-        variant: 'warning',
-      });
-    };
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
-    recognitionRef.current = recognition;
-    setIsListening(true);
-    recognition.start();
   };
 
-  const toggleVoiceDictation = async () => {
-    if (isTranscribing) return;
-
-    if (isListening) {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      } else {
-        recognitionRef.current?.stop();
-        setIsListening(false);
-      }
-      return;
-    }
-
-    if (!supportsMediaRecorder) {
-      startSpeechFallback();
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      audioChunksRef.current = [];
-
-      const candidates = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg;codecs=opus',
-      ];
-      const chosenMime = candidates.find((m) => MediaRecorder.isTypeSupported(m));
-      const recorder = chosenMime
-        ? new MediaRecorder(stream, { mimeType: chosenMime })
-        : new MediaRecorder(stream);
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          audioChunksRef.current.push(ev.data);
-        }
-      };
-
-      recorder.onstop = async () => {
-        setIsListening(false);
-        stream.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-        mediaRecorderRef.current = null;
-
-        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
-        const blob = new Blob(audioChunksRef.current, { type: mimeType });
-        audioChunksRef.current = [];
-
-        if (blob.size < 256) {
-          showToast({
-            title: 'Áudio muito curto',
-            description: 'Segure ou fale por alguns segundos antes de parar.',
-            variant: 'warning',
-          });
-          return;
-        }
-
-        setIsTranscribing(true);
-        try {
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(String(reader.result ?? ''));
-            reader.onerror = () => reject(new Error('Falha ao ler áudio gravado.'));
-            reader.readAsDataURL(blob);
-          });
-          const audioBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-
-          const resp = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64, mimeType }),
-          });
-          const payload = (await resp.json().catch(() => ({}))) as {
-            text?: string;
-            error?: string;
-          };
-          if (!resp.ok) {
-            throw new Error(payload.error || 'Falha ao transcrever o áudio.');
-          }
-
-          const clean = (payload.text ?? '').trim();
-          if (clean) {
-            setDescricao((prev) => (prev.trim() ? `${prev.trim()}\n${clean}` : clean));
-            showToast({
-              title: 'Áudio transcrito com sucesso',
-              variant: 'success',
-            });
-          } else {
-            showToast({
-              title: 'Nenhuma fala reconhecida no áudio',
-              variant: 'info',
-            });
-          }
-        } catch (err) {
-          showToast({
-            title: 'Não foi possível capturar áudio',
-            description:
-              err instanceof Error
-                ? err.message
-                : 'Verifique a permissão de microfone e tente novamente.',
-            variant: 'warning',
-          });
-        } finally {
-          setIsTranscribing(false);
-        }
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setIsListening(true);
-    } catch {
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-      if (SpeechCtor) {
-        startSpeechFallback();
-      } else {
-        showToast({
-          title: 'Não foi possível acessar o microfone',
-          description: 'Permita o acesso ao microfone nas configurações do navegador ou celular.',
-          variant: 'warning',
-        });
-      }
+  const handleValorUnitarioChange = (raw: string) => {
+    const masked = maskCurrencyInput(raw);
+    setValorUnitarioInput(masked);
+    const unit = parseCurrencyInput(masked);
+    const qty = parseQuoteQuantity(quantidadeInput);
+    if (unit > 0 && qty > 0) {
+      const total = Math.round(qty * unit * 100) / 100;
+      setValorInput(numberToCurrencyInput(total));
+    } else if (!masked) {
+      setValorInput('');
     }
   };
 
@@ -453,7 +276,9 @@ export function QuotesPage() {
         cliente_documento: clienteDocumento,
         cliente_email: clienteEmail,
         cliente_endereco: clienteEndereco,
+        quantidade: quantidadeNum,
         descricao,
+        valor_unitario: valorUnitarioNum,
         valor_total: valorTotalNum,
         desconto: descontoNum,
         validade_dias: parseInt(validadeDias, 10) || 7,
@@ -473,6 +298,13 @@ export function QuotesPage() {
       }
       setFormErrors({});
 
+      const formattedDescricao = formatStructuredQuoteDescription({
+        quantidade: parsed.data.quantidade,
+        descricao: parsed.data.descricao,
+        valorUnitario: parsed.data.valor_unitario,
+        valorTotal: parsed.data.valor_total,
+      });
+
       if (editingId) {
         const path = `users/${user.uid}/quotes/${editingId}`;
         const updatePayload = {
@@ -481,7 +313,7 @@ export function QuotesPage() {
           cliente_documento: parsed.data.cliente_documento || null,
           cliente_email: parsed.data.cliente_email || null,
           cliente_endereco: parsed.data.cliente_endereco || null,
-          descricao: parsed.data.descricao,
+          descricao: formattedDescricao,
           valor_total: parsed.data.valor_total,
           desconto: parsed.data.desconto,
           validade_dias: parsed.data.validade_dias,
@@ -512,7 +344,7 @@ export function QuotesPage() {
         cliente_documento: parsed.data.cliente_documento || null,
         cliente_email: parsed.data.cliente_email || null,
         cliente_endereco: parsed.data.cliente_endereco || null,
-        descricao: parsed.data.descricao,
+        descricao: formattedDescricao,
         valor_total: parsed.data.valor_total,
         desconto: parsed.data.desconto,
         validade_dias: parsed.data.validade_dias,
@@ -581,6 +413,7 @@ export function QuotesPage() {
   });
 
   const buildWhatsappQuoteText = () => {
+    const qtyLabel = quantidadeNum > 0 ? formatQuoteQuantity(quantidadeNum) : '1';
     const lines: string[] = [
       `📄 *ORÇAMENTO ${nextNumeroPreview}*`,
       `*Empresa:* ${companyName}`,
@@ -589,14 +422,16 @@ export function QuotesPage() {
     lines.push('');
     lines.push(`*Cliente:* ${clienteNome || 'Não informado'}`);
     lines.push('');
-    lines.push('*Descrição:*');
-    lines.push(descricao || '—');
+    lines.push(`*Qt.:* ${qtyLabel}`);
+    lines.push(`*Descrição:* ${descricao.trim() || '—'}`);
+    lines.push(`*Valor UN:* ${formatCurrencyBRL(valorUnitarioNum)}`);
+    lines.push(`*Valor Total:* ${formatCurrencyBRL(valorTotalNum)}`);
     lines.push('');
     if (descontoNum > 0) {
       lines.push(`*Subtotal:* ${formatCurrencyBRL(valorTotalNum)}`);
       lines.push(`*Desconto:* ${formatCurrencyBRL(descontoNum)}`);
+      lines.push(`*Total com desconto:* ${formatCurrencyBRL(valorFinalNum)}`);
     }
-    lines.push(`*Valor Total:* ${formatCurrencyBRL(valorFinalNum)}`);
     lines.push(`*Validade:* ${validadeDias || 7} dia(s)`);
     if (prazoExecucao.trim()) lines.push(`*Prazo de execução:* ${prazoExecucao.trim()}`);
     if (condicoesPagamento.trim()) {
@@ -624,6 +459,8 @@ export function QuotesPage() {
           cliente_telefone: clienteTelefone || null,
           cliente_email: clienteEmail || null,
           cliente_endereco: clienteEndereco || null,
+          quantidade: quantidadeNum > 0 ? quantidadeNum : 1,
+          valor_unitario: valorUnitarioNum,
           descricao,
           valor_total: valorTotalNum,
           desconto: descontoNum,
@@ -678,7 +515,12 @@ export function QuotesPage() {
       cliente_email: clienteEmail,
       cliente_telefone: clienteTelefone,
       cliente_endereco: clienteEndereco,
-      descricao,
+      descricao: formatStructuredQuoteDescription({
+        quantidade: quantidadeNum > 0 ? quantidadeNum : 1,
+        descricao,
+        valorUnitario: valorUnitarioNum,
+        valorTotal: valorTotalNum,
+      }),
       valor_total: valorTotalNum,
       desconto: descontoNum,
     };
@@ -698,6 +540,7 @@ export function QuotesPage() {
   };
 
   const loadQuoteIntoForm = (q: Quote, asDuplicate = false) => {
+    const parsedDesc = parseStructuredQuoteDescription(q.descricao);
     setEditingId(asDuplicate ? null : q.id);
     setEditingNumero(asDuplicate ? null : q.numero);
     setClienteNome(q.cliente_nome);
@@ -705,12 +548,23 @@ export function QuotesPage() {
     setClienteDocumento(q.cliente_documento ?? '');
     setClienteEmail(q.cliente_email ?? '');
     setClienteEndereco(q.cliente_endereco ?? '');
-    setDescricao(q.descricao);
+    setQuantidadeInput(
+      parsedDesc.quantidade ? formatQuoteQuantity(parsedDesc.quantidade) : '1'
+    );
+    setDescricao(parsedDesc.isStructured ? parsedDesc.descricao : q.descricao);
+    setValorUnitarioInput(
+      parsedDesc.valorUnitario !== null
+        ? numberToCurrencyInput(parsedDesc.valorUnitario)
+        : Number(q.valor_total) > 0
+          ? numberToCurrencyInput(Number(q.valor_total))
+          : ''
+    );
     setValorInput(numberToCurrencyInput(Number(q.valor_total)));
     setDescontoInput(Number(q.desconto) > 0 ? numberToCurrencyInput(Number(q.desconto)) : '');
     setValidadeDias(String(q.validade_dias || 7));
     setPrazoExecucao(q.prazo_execucao ?? '');
     setCondicoesPagamento(q.condicoes_pagamento ?? '');
+    setFormErrors({});
     setMobileView('form');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -880,62 +734,72 @@ export function QuotesPage() {
           <hr className="border-slate-200 dark:border-slate-800" />
 
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                2. Informações do Orçamento
-              </h2>
-              {canDictate ? (
-                <button
-                  type="button"
-                  onClick={toggleVoiceDictation}
-                  disabled={isTranscribing}
-                  className={`min-h-[40px] sm:h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
-                    isListening
-                      ? 'bg-rose-500/15 text-rose-500 border border-rose-500/30'
-                      : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              2. Informações do Orçamento
+            </h2>
+
+            <div className="grid grid-cols-12 gap-3 sm:gap-4 items-start">
+              <div className="col-span-4 sm:col-span-3 space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Qt. *
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={quantidadeInput}
+                  onChange={(e) => handleQuantidadeChange(e.target.value)}
+                  placeholder="1"
+                  className={`${inputCls('quantidade')} font-mono tabular-nums text-center`}
+                />
+                {formErrors.quantidade ? (
+                  <p className="text-xs text-rose-500">{formErrors.quantidade}</p>
+                ) : null}
+              </div>
+
+              <div className="col-span-8 sm:col-span-9 space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Descrição *
+                </label>
+                <textarea
+                  rows={3}
+                  value={descricao}
+                  onChange={(e) => setDescricao(e.target.value)}
+                  placeholder="Descreva o serviço ou produto..."
+                  className={`w-full p-3 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+                    formErrors.descricao
+                      ? 'border-rose-500'
+                      : 'border-slate-200 dark:border-slate-700/80'
                   }`}
-                >
-                  {isTranscribing ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Transcrevendo...</span>
-                    </>
-                  ) : isListening ? (
-                    <>
-                      <MicOff className="h-3.5 w-3.5" />
-                      <span>Parar e transcrever</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="h-3.5 w-3.5" />
-                      <span>Ditar por voz</span>
-                    </>
-                  )}
-                </button>
-              ) : null}
+                />
+                {formErrors.descricao ? (
+                  <p className="text-xs text-rose-500">{formErrors.descricao}</p>
+                ) : null}
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Descrição do serviço / proposta *
-              </label>
-              <textarea
-                rows={7}
-                value={descricao}
-                onChange={(e) => setDescricao(e.target.value)}
-                placeholder="Descreva o serviço ou proposta deste orçamento..."
-                className={`w-full p-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
-                  formErrors.descricao
-                    ? 'border-rose-500'
-                    : 'border-slate-200 dark:border-slate-700/80'
-                }`}
-              />
-              {formErrors.descricao ? (
-                <p className="text-xs text-rose-500">{formErrors.descricao}</p>
-              ) : null}
-            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Valor UN (R$) *
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-500">
+                    R$
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={valorUnitarioInput}
+                    onChange={(e) => handleValorUnitarioChange(e.target.value)}
+                    placeholder="0,00"
+                    className={`${inputCls('valor_unitario')} pl-10 font-mono tabular-nums`}
+                  />
+                </div>
+                {formErrors.valor_unitario ? (
+                  <p className="text-xs text-rose-500">{formErrors.valor_unitario}</p>
+                ) : null}
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Valor Total (R$) *
@@ -953,6 +817,9 @@ export function QuotesPage() {
                     className={`${inputCls('valor_total')} pl-10 font-mono tabular-nums`}
                   />
                 </div>
+                {formErrors.valor_total ? (
+                  <p className="text-xs text-rose-500">{formErrors.valor_total}</p>
+                ) : null}
               </div>
 
               <div className="space-y-1.5">
@@ -1161,11 +1028,35 @@ export function QuotesPage() {
 
             <div className="space-y-2">
               <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
-                Descrição da proposta
+                Item do orçamento
               </p>
-              <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed min-h-[96px]">
-                {descricao.trim() ||
-                  'A descrição detalhada dos serviços e entregas aparecerá aqui exatamente com as quebras de linha digitadas.'}
+              <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-600 border-b border-slate-200">
+                      <th className="py-2 px-2.5 text-center w-14">Qt.</th>
+                      <th className="py-2 px-2.5">Descrição</th>
+                      <th className="py-2 px-2.5 text-right whitespace-nowrap">Valor UN</th>
+                      <th className="py-2 px-2.5 text-right whitespace-nowrap">Valor Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="text-xs text-slate-800 align-top">
+                      <td className="py-3 px-2.5 text-center font-mono tabular-nums border-r border-slate-100">
+                        {quantidadeNum > 0 ? formatQuoteQuantity(quantidadeNum) : '—'}
+                      </td>
+                      <td className="py-3 px-2.5 whitespace-pre-wrap leading-relaxed border-r border-slate-100">
+                        {descricao.trim() || 'Informe a descrição do serviço ou produto.'}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap border-r border-slate-100">
+                        {formatCurrencyBRL(valorUnitarioNum)}
+                      </td>
+                      <td className="py-3 px-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-slate-900">
+                        {formatCurrencyBRL(valorTotalNum)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -1311,10 +1202,26 @@ export function QuotesPage() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
-                      {q.descricao}
+                      {(() => {
+                        const parsed = parseStructuredQuoteDescription(q.descricao);
+                        return parsed.isStructured ? parsed.descricao : q.descricao;
+                      })()}
                     </p>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <span>{formatDateBR(q.created_at.slice(0, 10))}</span>
+                      {(() => {
+                        const parsed = parseStructuredQuoteDescription(q.descricao);
+                        if (!parsed.isStructured) return null;
+                        return (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              Qt. {formatQuoteQuantity(parsed.quantidade ?? 1)} ×{' '}
+                              {formatCurrencyBRL(parsed.valorUnitario ?? 0)}
+                            </span>
+                          </>
+                        );
+                      })()}
                       <span aria-hidden="true">·</span>
                       <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
                         {formatCurrencyBRL(finalVal)}

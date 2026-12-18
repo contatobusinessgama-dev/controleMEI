@@ -15,12 +15,86 @@ export interface QuotePdfData {
   cliente_telefone?: string | null;
   cliente_email?: string | null;
   cliente_endereco?: string | null;
+  quantidade?: number | string | null;
+  valor_unitario?: number | null;
   descricao: string;
   valor_total: number;
   desconto: number;
   validade_dias: number;
   condicoes_pagamento?: string | null;
   prazo_execucao?: string | null;
+}
+
+export interface ParsedQuoteDetails {
+  isStructured: boolean;
+  quantidade: number | null;
+  valorUnitario: number | null;
+  valorTotal: number | null;
+  descricao: string;
+}
+
+function parseBrDecimal(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return 0;
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function parseQuoteQuantity(raw: string | number | null | undefined): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+  if (!raw) return 0;
+  const n = parseBrDecimal(String(raw));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function formatQuoteQuantity(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+}
+
+export function formatStructuredQuoteDescription(params: {
+  quantidade: number;
+  descricao: string;
+  valorUnitario: number;
+  valorTotal: number;
+}): string {
+  const qtyText = formatQuoteQuantity(params.quantidade);
+  const unitText = formatCurrencyBRL(params.valorUnitario);
+  const totalText = formatCurrencyBRL(params.valorTotal);
+  const cleanDesc = params.descricao.trim();
+  return `Qtd: ${qtyText} | Valor UN: ${unitText} | Valor Total: ${totalText}\n${cleanDesc}`;
+}
+
+export function parseStructuredQuoteDescription(raw: string): ParsedQuoteDetails {
+  const text = (raw || '').trim();
+  const match = text.match(
+    /^Qtd:\s*([\d.,]+)\s*\|\s*Valor UN:\s*R\$\s*([\d.,]+)\s*\|\s*Valor Total:\s*R\$\s*([\d.,]+)\s*(?:\r?\n)?([\s\S]*)$/i
+  );
+  if (!match) {
+    return {
+      isStructured: false,
+      quantidade: null,
+      valorUnitario: null,
+      valorTotal: null,
+      descricao: text,
+    };
+  }
+  return {
+    isStructured: true,
+    quantidade: parseBrDecimal(match[1]) || null,
+    valorUnitario: parseBrDecimal(match[2]),
+    valorTotal: parseBrDecimal(match[3]),
+    descricao: (match[4] || '').trim(),
+  };
 }
 
 async function loadImageAsDataUrl(
@@ -196,33 +270,107 @@ export async function generateQuotePdf(
   doc.text(wrappedClientLines, margin + 4, y + 11.5);
   y += clientBoxHeight + 8;
 
-  // Description Block
-  ensureSpace(22);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
-  doc.text('DESCRIÇÃO DOS SERVIÇOS / PROPOSTA', margin, y);
-  y += 5;
+  // Description Block (table when structured Qt./Valor UN is present)
+  const parsedDesc = parseStructuredQuoteDescription(quote.descricao || '');
+  const resolvedQty =
+    quote.quantidade !== undefined && quote.quantidade !== null
+      ? parseQuoteQuantity(quote.quantidade)
+      : parsedDesc.quantidade;
+  const resolvedUnit =
+    quote.valor_unitario !== undefined && quote.valor_unitario !== null
+      ? Number(quote.valor_unitario)
+      : parsedDesc.valorUnitario;
+  const displayDesc = parsedDesc.isStructured ? parsedDesc.descricao : quote.descricao || '';
+  const hasTable =
+    Boolean(resolvedQty && resolvedQty > 0) ||
+    (resolvedUnit !== null && Number.isFinite(resolvedUnit) && parsedDesc.isStructured);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(30, 41, 59);
+  if (hasTable) {
+    const qtyText = formatQuoteQuantity(resolvedQty && resolvedQty > 0 ? resolvedQty : 1);
+    const unitNum =
+      resolvedUnit !== null && Number.isFinite(resolvedUnit) ? resolvedUnit : Number(quote.valor_total) || 0;
+    const totalNum = Number(quote.valor_total) || 0;
 
-  const paragraphs = (quote.descricao || '').split('\n');
-  for (const para of paragraphs) {
-    if (!para.trim()) {
-      y += 4;
-      continue;
+    const colQtyW = 16;
+    const colUnitW = 30;
+    const colTotalW = 30;
+    const colDescW = contentWidth - colQtyW - colUnitW - colTotalW;
+
+    const xQty = margin;
+    const xDesc = xQty + colQtyW;
+    const xUnit = xDesc + colDescW;
+    const xTotal = xUnit + colUnitW;
+
+    const descLines = doc.splitTextToSize(displayDesc || '—', colDescW - 6);
+    const rowHeight = Math.max(12, descLines.length * 4.8 + 6);
+
+    ensureSpace(22 + rowHeight);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('ITEM / DESCRIÇÃO DO ORÇAMENTO', margin, y);
+    y += 4;
+
+    // Table header
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(margin, y, contentWidth, 8, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('QT.', xQty + colQtyW / 2, y + 5.2, { align: 'center' });
+    doc.text('DESCRIÇÃO', xDesc + 3, y + 5.2);
+    doc.text('VALOR UN', xUnit + colUnitW - 3, y + 5.2, { align: 'right' });
+    doc.text('VALOR TOTAL', xTotal + colTotalW - 3, y + 5.2, { align: 'right' });
+    y += 8;
+
+    // Table row
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.rect(margin, y, contentWidth, rowHeight, 'FD');
+    doc.line(xDesc, y, xDesc, y + rowHeight);
+    doc.line(xUnit, y, xUnit, y + rowHeight);
+    doc.line(xTotal, y, xTotal, y + rowHeight);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(30, 41, 59);
+    doc.text(qtyText, xQty + colQtyW / 2, y + 6.5, { align: 'center' });
+    doc.text(descLines, xDesc + 3, y + 6.5);
+    doc.text(formatCurrencyBRL(unitNum), xUnit + colUnitW - 3, y + 6.5, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.text(formatCurrencyBRL(totalNum), xTotal + colTotalW - 3, y + 6.5, { align: 'right' });
+
+    y += rowHeight + 8;
+  } else {
+    ensureSpace(22);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('DESCRIÇÃO DOS SERVIÇOS / PROPOSTA', margin, y);
+    y += 5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 41, 59);
+
+    const paragraphs = displayDesc.split('\n');
+    for (const para of paragraphs) {
+      if (!para.trim()) {
+        y += 4;
+        continue;
+      }
+      const lines = doc.splitTextToSize(para, contentWidth);
+      for (const line of lines) {
+        ensureSpace(6);
+        doc.text(line, margin, y);
+        y += 4.8;
+      }
     }
-    const lines = doc.splitTextToSize(para, contentWidth);
-    for (const line of lines) {
-      ensureSpace(6);
-      doc.text(line, margin, y);
-      y += 4.8;
-    }
+
+    y += 6;
   }
-
-  y += 6;
 
   // Commercial Conditions
   if (quote.prazo_execucao || quote.condicoes_pagamento) {
