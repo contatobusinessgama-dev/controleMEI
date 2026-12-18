@@ -8,19 +8,71 @@ import {
   timestampToIso,
 } from '../lib/firebase';
 import type {
+  AppSettings,
   BusinessProfile,
   BusinessProfileUpdate,
+  PlanStatus,
   ThemeMode,
+  UserRole,
 } from '../types/database';
 import { DEFAULT_NFSE_TEMPLATE, DEFAULT_NFSE_WHATSAPP } from '../utils/br';
 import { useAuth } from './AuthContext';
 
+const ADMIN_EMAILS = new Set([
+  'daniel.gama2356@icloud.com',
+  'contato.businessgama@gmail.com',
+]);
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  id: '1',
+  plan_name: 'MEI Pro',
+  plan_price: 89,
+  default_monthly_nfse_limit: 8,
+  pix_key: '(31) 98427-9865',
+  pix_key_type: 'Telefone',
+  support_whatsapp: '5531984279865',
+  support_email: 'daniel.gama2356@icloud.com',
+  global_notice: null,
+  updated_at: new Date().toISOString(),
+};
+
+export function checkAccountActive(profile: BusinessProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.role === 'admin') return true;
+  if (profile.plan_status !== 'active') return false;
+  if (!profile.plan_expires_at) return true;
+  const expiresMs = new Date(profile.plan_expires_at).getTime();
+  if (Number.isNaN(expiresMs)) return true;
+  return expiresMs > Date.now();
+}
+
+export function getEffectivePlanStatus(profile: BusinessProfile | null): PlanStatus {
+  if (!profile) return 'pending_payment';
+  if (profile.role === 'admin') return 'active';
+  if (profile.plan_status === 'active' && profile.plan_expires_at) {
+    const expiresMs = new Date(profile.plan_expires_at).getTime();
+    if (!Number.isNaN(expiresMs) && expiresMs <= Date.now()) {
+      return 'expired';
+    }
+  }
+  return profile.plan_status;
+}
+
 interface BusinessProfileContextValue {
   profile: BusinessProfile | null;
+  appSettings: AppSettings;
+  isAccountActive: boolean;
+  isAdmin: boolean;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
   updateProfile: (patch: BusinessProfileUpdate) => Promise<BusinessProfile>;
+  markAwaitingReview: () => Promise<void>;
   isUpdating: boolean;
   refetchProfile: () => Promise<void>;
 }
@@ -45,10 +97,29 @@ function applyThemeToDocument(theme: ThemeMode) {
   }
 }
 
-function normalizeProfileSnapshot(
+export function normalizeProfileSnapshot(
   userId: string,
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  fallbackEmail?: string | null
 ): BusinessProfile {
+  const resolvedEmail = String(raw.email ?? fallbackEmail ?? '');
+  const isAdminByEmail = isBootstrappedAdminEmail(resolvedEmail) || isBootstrappedAdminEmail(fallbackEmail);
+  const rawRole = raw.role === 'admin' || raw.role === 'client' ? raw.role : null;
+  const role: UserRole = rawRole ?? (isAdminByEmail ? 'admin' : 'client');
+
+  const validStatuses: PlanStatus[] = [
+    'active',
+    'pending_payment',
+    'awaiting_review',
+    'expired',
+    'blocked',
+  ];
+  const rawStatus = validStatuses.includes(raw.plan_status as PlanStatus)
+    ? (raw.plan_status as PlanStatus)
+    : null;
+  const planStatus: PlanStatus =
+    role === 'admin' ? 'active' : rawStatus ?? 'pending_payment';
+
   return {
     user_id: String(raw.user_id ?? userId),
     app_title: String(raw.app_title ?? 'Gestor MEI'),
@@ -57,7 +128,7 @@ function normalizeProfileSnapshot(
     cnpj: String(raw.cnpj ?? ''),
     inscricao_municipal: String(raw.inscricao_municipal ?? ''),
     telefone: String(raw.telefone ?? ''),
-    email: String(raw.email ?? ''),
+    email: resolvedEmail,
     cep: String(raw.cep ?? ''),
     rua: String(raw.rua ?? ''),
     numero: String(raw.numero ?? ''),
@@ -80,6 +151,14 @@ function normalizeProfileSnapshot(
         : null,
     default_das_due_day: Number(raw.default_das_due_day ?? 20),
     theme: raw.theme === 'light' ? 'light' : 'dark',
+    role,
+    plan_status: planStatus,
+    plan_expires_at: (raw.plan_expires_at as string | null) ?? null,
+    monthly_nfse_limit:
+      raw.monthly_nfse_limit !== undefined && raw.monthly_nfse_limit !== null
+        ? Number(raw.monthly_nfse_limit)
+        : 8,
+    admin_notes: (raw.admin_notes as string | null) ?? null,
     updated_at: timestampToIso(raw.updated_at),
   };
 }
@@ -103,13 +182,44 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
 
   const queryKey = ['businessProfile', user?.uid ?? 'anon'] as const;
 
+  const { data: appSettings = DEFAULT_APP_SETTINGS } = useQuery<AppSettings>({
+    queryKey: ['appSettings'],
+    enabled: authReady && Boolean(user),
+    staleTime: 1000 * 60 * 5,
+    queryFn: async () => {
+      try {
+        const snap = await getDoc(doc(db, 'app_settings', '1'));
+        if (!snap.exists()) return DEFAULT_APP_SETTINGS;
+        const d = snap.data();
+        return {
+          id: '1',
+          plan_name: String(d.plan_name ?? DEFAULT_APP_SETTINGS.plan_name),
+          plan_price: Number(d.plan_price ?? DEFAULT_APP_SETTINGS.plan_price),
+          default_monthly_nfse_limit: Number(
+            d.default_monthly_nfse_limit ?? DEFAULT_APP_SETTINGS.default_monthly_nfse_limit
+          ),
+          pix_key: String(d.pix_key ?? DEFAULT_APP_SETTINGS.pix_key),
+          pix_key_type: String(d.pix_key_type ?? DEFAULT_APP_SETTINGS.pix_key_type),
+          support_whatsapp: String(
+            d.support_whatsapp ?? DEFAULT_APP_SETTINGS.support_whatsapp
+          ),
+          support_email: String(d.support_email ?? DEFAULT_APP_SETTINGS.support_email),
+          global_notice: (d.global_notice as string | null) ?? null,
+          updated_at: timestampToIso(d.updated_at),
+        };
+      } catch {
+        return DEFAULT_APP_SETTINGS;
+      }
+    },
+  });
+
   const { data, isLoading, isError, error, refetch } = useQuery<
     BusinessProfile | null,
     Error
   >({
     queryKey,
     enabled: authReady && Boolean(user),
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 2,
     queryFn: async () => {
       if (!user) return null;
       const path = `users/${user.uid}/profile/main`;
@@ -125,10 +235,12 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
       if (snap.exists()) {
         return normalizeProfileSnapshot(
           user.uid,
-          snap.data() as Record<string, unknown>
+          snap.data() as Record<string, unknown>,
+          user.email
         );
       }
 
+      const bootstrapAdmin = isBootstrappedAdminEmail(user.email);
       const initialPayload = {
         user_id: user.uid,
         app_title: 'Gestor MEI',
@@ -153,6 +265,11 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
         default_das_amount: null,
         default_das_due_day: 20,
         theme: 'dark' as ThemeMode,
+        role: (bootstrapAdmin ? 'admin' : 'client') as UserRole,
+        plan_status: (bootstrapAdmin ? 'active' : 'pending_payment') as PlanStatus,
+        plan_expires_at: null,
+        monthly_nfse_limit: 8,
+        admin_notes: null,
         updated_at: serverTimestamp(),
       };
 
@@ -161,7 +278,8 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
         const created = await getDoc(ref);
         return normalizeProfileSnapshot(
           user.uid,
-          (created.data() ?? initialPayload) as Record<string, unknown>
+          (created.data() ?? initialPayload) as Record<string, unknown>,
+          user.email
         );
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
@@ -197,7 +315,8 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
         if (updatedSnap.exists()) {
           return normalizeProfileSnapshot(
             user.uid,
-            updatedSnap.data() as Record<string, unknown>
+            updatedSnap.data() as Record<string, unknown>,
+            user.email
           );
         }
       } catch (err) {
@@ -221,6 +340,20 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
     },
   });
 
+  const markAwaitingReview = async () => {
+    if (!user) return;
+    const path = `users/${user.uid}/profile/main`;
+    try {
+      await updateDoc(doc(db, 'users', user.uid, 'profile', 'main'), {
+        plan_status: 'awaiting_review',
+        updated_at: serverTimestamp(),
+      });
+      await refetch();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
   const updateProfile = async (patch: BusinessProfileUpdate) => {
     return mutation.mutateAsync(patch);
   };
@@ -229,14 +362,23 @@ export function BusinessProfileProvider({ children }: { children: React.ReactNod
     await refetch();
   };
 
+  const profile = data ?? null;
+  const isAdmin =
+    profile?.role === 'admin' || isBootstrappedAdminEmail(user?.email);
+  const isAccountActive = isAdmin || checkAccountActive(profile);
+
   return (
     <BusinessProfileContext.Provider
       value={{
-        profile: data ?? null,
+        profile,
+        appSettings,
+        isAccountActive,
+        isAdmin,
         isLoading,
         isError,
         error: error ?? null,
         updateProfile,
+        markAwaitingReview,
         isUpdating: mutation.isPending,
         refetchProfile,
       }}

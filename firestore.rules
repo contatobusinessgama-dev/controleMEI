@@ -28,6 +28,13 @@ service cloud.firestore {
       return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email in ['daniel.gama2356@icloud.com', 'contato.businessgama@gmail.com']
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function optStr(data, key, maxLen) {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
@@ -38,6 +45,10 @@ service cloud.firestore {
 
     function optNonNegNum(data, key) {
       return !(key in data) || data[key] == null || (data[key] is number && data[key] >= 0);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
     }
 
     // 3. Validation Blueprints
@@ -75,9 +86,14 @@ service cloud.firestore {
           'default_das_amount',
           'default_das_due_day',
           'theme',
+          'role',
+          'plan_status',
+          'plan_expires_at',
+          'monthly_nfse_limit',
+          'admin_notes',
           'updated_at'
         ])
-        && data.user_id == request.auth.uid
+        && reqStr(data, 'user_id', 1, 128)
         && reqStr(data, 'app_title', 1, 120)
         && optStr(data, 'nome_fantasia', 160)
         && optStr(data, 'razao_social', 160)
@@ -102,7 +118,101 @@ service cloud.firestore {
         && data.default_das_due_day >= 1
         && data.default_das_due_day <= 28
         && data.theme in ['dark', 'light']
+        && (!('role' in data) || data.role in ['client', 'admin'])
+        && (!('plan_status' in data) || data.plan_status in ['active', 'pending_payment', 'awaiting_review', 'expired', 'blocked'])
+        && optStr(data, 'plan_expires_at', 40)
+        && (!('monthly_nfse_limit' in data) || (data.monthly_nfse_limit is number && data.monthly_nfse_limit >= 0 && data.monthly_nfse_limit <= 10000))
+        && optStr(data, 'admin_notes', 1000)
         && data.updated_at is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll([
+          'plan_name',
+          'plan_price',
+          'default_monthly_nfse_limit',
+          'pix_key',
+          'pix_key_type',
+          'support_whatsapp',
+          'support_email',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'plan_name',
+          'plan_price',
+          'default_monthly_nfse_limit',
+          'pix_key',
+          'pix_key_type',
+          'support_whatsapp',
+          'support_email',
+          'global_notice',
+          'updated_at'
+        ])
+        && reqStr(data, 'plan_name', 1, 80)
+        && data.plan_price is number && data.plan_price >= 0
+        && data.default_monthly_nfse_limit is number && data.default_monthly_nfse_limit >= 1 && data.default_monthly_nfse_limit <= 10000
+        && reqStr(data, 'pix_key', 3, 120)
+        && reqStr(data, 'pix_key_type', 2, 40)
+        && reqStr(data, 'support_whatsapp', 8, 30)
+        && reqStr(data, 'support_email', 3, 160)
+        && optStr(data, 'global_notice', 500)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPaymentProof(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'user_email',
+          'company_name',
+          'amount',
+          'file_name',
+          'mime_type',
+          'status',
+          'created_at',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'user_email',
+          'company_name',
+          'payer_name',
+          'amount',
+          'file_path',
+          'file_name',
+          'mime_type',
+          'status',
+          'rejection_reason',
+          'reviewed_by',
+          'reviewed_at',
+          'created_at',
+          'updated_at'
+        ])
+        && reqStr(data, 'user_id', 1, 128)
+        && reqStr(data, 'user_email', 3, 160)
+        && reqStr(data, 'company_name', 1, 160)
+        && optStr(data, 'payer_name', 160)
+        && data.amount is number && data.amount >= 0
+        && optStr(data, 'file_path', 300)
+        && reqStr(data, 'file_name', 1, 200)
+        && reqStr(data, 'mime_type', 3, 80)
+        && data.status in ['em_analise', 'aprovado', 'rejeitado']
+        && optStr(data, 'rejection_reason', 500)
+        && optStr(data, 'reviewed_by', 160)
+        && optStr(data, 'reviewed_at', 40)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['admin_id', 'admin_email', 'action', 'details', 'created_at'])
+        && data.keys().hasOnly(['admin_id', 'admin_email', 'action', 'target_user_id', 'target_email', 'details', 'created_at'])
+        && data.admin_id == request.auth.uid
+        && reqStr(data, 'admin_email', 3, 160)
+        && reqStr(data, 'action', 2, 80)
+        && optStr(data, 'target_user_id', 128)
+        && optStr(data, 'target_email', 160)
+        && reqStr(data, 'details', 1, 1000)
+        && data.created_at is timestamp;
     }
 
     function isValidNfseRequest(data) {
@@ -150,7 +260,7 @@ service cloud.firestore {
           'created_at',
           'updated_at'
         ])
-        && data.user_id == request.auth.uid
+        && reqStr(data, 'user_id', 1, 128)
         && reqStr(data, 'protocol', 5, 30)
         && data.status in ['pendente', 'enviada', 'emitida', 'cancelada']
         && reqStr(data, 'cliente_nome', 2, 160)
@@ -194,6 +304,12 @@ service cloud.firestore {
           'competencia',
           'vencimento',
           'valor',
+          'principal',
+          'multa',
+          'juros',
+          'apurado',
+          'beneficio_inss',
+          'data_acolhimento',
           'status',
           'codigo_barras_ou_pix',
           'guia_path',
@@ -202,7 +318,7 @@ service cloud.firestore {
           'pago_em',
           'updated_at'
         ])
-        && data.user_id == request.auth.uid
+        && reqStr(data, 'user_id', 1, 128)
         && data.ano is number
         && data.ano >= 2000
         && data.ano <= 2100
@@ -215,6 +331,12 @@ service cloud.firestore {
         && data.vencimento.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && data.valor is number
         && data.valor >= 0
+        && optNonNegNum(data, 'principal')
+        && optNonNegNum(data, 'multa')
+        && optNonNegNum(data, 'juros')
+        && optBool(data, 'apurado')
+        && optBool(data, 'beneficio_inss')
+        && optStr(data, 'data_acolhimento', 10)
         && data.status in ['pendente', 'pago', 'vencido']
         && optStr(data, 'codigo_barras_ou_pix', 500)
         && optStr(data, 'guia_path', 300)
@@ -255,7 +377,7 @@ service cloud.firestore {
           'created_at',
           'updated_at'
         ])
-        && data.user_id == request.auth.uid
+        && reqStr(data, 'user_id', 1, 128)
         && reqStr(data, 'numero', 5, 30)
         && data.status in ['rascunho', 'enviado', 'aprovado', 'recusado']
         && reqStr(data, 'cliente_nome', 2, 160)
@@ -277,7 +399,7 @@ service cloud.firestore {
         && data.updated_at is timestamp;
     }
 
-    function isValidDasFile(data) {
+    function isValidBinaryFile(data) {
       return data.keys().hasAll(['user_id', 'file_name', 'mime_type', 'data_url', 'created_at'])
         && data.keys().hasOnly(['user_id', 'file_name', 'mime_type', 'data_url', 'created_at'])
         && data.user_id == request.auth.uid
@@ -287,76 +409,183 @@ service cloud.firestore {
         && data.created_at is timestamp;
     }
 
-    // 4. Collection Rules
+    // 4. Platform & Admin Collections
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) || isAdmin();
+      allow list, write: if false;
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == '1';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && settingId == '1'
+        && isValidAppSettings(incoming())
+        && incoming().updated_at == request.time;
+      allow delete: if false;
+    }
+
+    match /payment_proofs/{proofId} {
+      allow get: if isSignedIn() && isValidId(proofId) && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(proofId)
+        && isValidPaymentProof(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().status == 'em_analise'
+        && incoming().rejection_reason == null
+        && incoming().reviewed_by == null
+        && incoming().reviewed_at == null
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isAdmin()
+        && isValidId(proofId)
+        && isValidPaymentProof(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(proofId);
+    }
+
+    match /payment_proof_files/{fileId} {
+      allow get: if isSignedIn() && isValidId(fileId) && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(fileId)
+        && isValidBinaryFile(incoming())
+        && incoming().created_at == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(fileId);
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin() && resource.data.admin_id is string;
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().created_at == request.time;
+      allow update, delete: if false;
+    }
+
+    // CollectionGroup Admin Read Gates (all user subcollections)
+    match /{path=**}/profile/{profileId} {
+      allow list: if isAdmin() && resource.data.user_id is string;
+    }
+
+    match /{path=**}/nfse_requests/{requestId} {
+      allow list: if isAdmin() && resource.data.user_id is string;
+    }
+
+    match /{path=**}/das_payments/{paymentId} {
+      allow list: if isAdmin() && resource.data.user_id is string;
+    }
+
+    match /{path=**}/quotes/{quoteId} {
+      allow list: if isAdmin() && resource.data.user_id is string;
+    }
+
+    // 5. Per-User Subcollections
     match /users/{userId}/profile/{profileId} {
-      allow get: if isOwner(userId) && isValidId(profileId);
-      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
+      allow list: if (isOwner(userId) && resource.data.user_id == request.auth.uid) || isAdmin();
       allow create: if isOwner(userId)
         && isValidId(profileId)
         && isValidBusinessProfile(incoming())
-        && incoming().updated_at == request.time;
-      allow update: if isOwner(userId)
-        && isValidId(profileId)
+        && incoming().user_id == request.auth.uid
+        && incoming().updated_at == request.time
+        && (
+          isAdmin()
+          || (
+            (!('role' in incoming()) || incoming().role == 'client')
+            && (!('plan_status' in incoming()) || incoming().plan_status == 'pending_payment')
+            && (!('plan_expires_at' in incoming()) || incoming().plan_expires_at == null)
+            && (!('monthly_nfse_limit' in incoming()) || incoming().monthly_nfse_limit == 8)
+            && (!('admin_notes' in incoming()) || incoming().admin_notes == null)
+          )
+        );
+      allow update: if isValidId(profileId)
         && isValidBusinessProfile(incoming())
         && incoming().user_id == existing().user_id
         && incoming().updated_at == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['logo_path', 'logo_url', 'updated_at'])
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'app_title',
-            'nome_fantasia',
-            'razao_social',
-            'cnpj',
-            'inscricao_municipal',
-            'telefone',
-            'email',
-            'cep',
-            'rua',
-            'numero',
-            'complemento',
-            'bairro',
-            'cidade',
-            'uf',
-            'logo_path',
-            'logo_url',
-            'nfse_whatsapp_target',
-            'nfse_message_template',
-            'whatsapp_webhook_url',
-            'default_das_amount',
-            'default_das_due_day',
-            'theme',
-            'updated_at'
-          ])
+          (isOwner(userId) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['logo_path', 'logo_url', 'updated_at'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'app_title',
+              'nome_fantasia',
+              'razao_social',
+              'cnpj',
+              'inscricao_municipal',
+              'telefone',
+              'email',
+              'cep',
+              'rua',
+              'numero',
+              'complemento',
+              'bairro',
+              'cidade',
+              'uf',
+              'logo_path',
+              'logo_url',
+              'nfse_whatsapp_target',
+              'nfse_message_template',
+              'whatsapp_webhook_url',
+              'default_das_amount',
+              'default_das_due_day',
+              'theme',
+              'updated_at'
+            ])
+            || (
+              existing().plan_status in ['pending_payment', 'expired']
+              && incoming().plan_status == 'awaiting_review'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['plan_status', 'updated_at'])
+            )
+          ))
+          || (isAdmin()
+            && (userId != request.auth.uid || incoming().plan_status != 'blocked')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'plan_status',
+              'plan_expires_at',
+              'monthly_nfse_limit',
+              'admin_notes',
+              'updated_at'
+            ])
+          )
         );
-      allow delete: if isOwner(userId) && isValidId(profileId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
     }
 
     match /users/{userId}/nfse_requests/{requestId} {
-      allow get: if isOwner(userId) && isValidId(requestId);
-      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(requestId);
+      allow list: if (isOwner(userId) && resource.data.user_id == request.auth.uid) || isAdmin();
       allow create: if isOwner(userId)
         && isValidId(requestId)
         && isValidNfseRequest(incoming())
+        && incoming().user_id == request.auth.uid
         && incoming().created_at == request.time
         && incoming().updated_at == request.time;
-      allow update: if isOwner(userId)
+      allow update: if (isOwner(userId) || isAdmin())
         && isValidId(requestId)
         && isValidNfseRequest(incoming())
         && incoming().user_id == existing().user_id
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at']);
-      allow delete: if isOwner(userId) && isValidId(requestId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(requestId);
     }
 
     match /users/{userId}/das_payments/{paymentId} {
-      allow get: if isOwner(userId) && isValidId(paymentId);
-      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(paymentId);
+      allow list: if (isOwner(userId) && resource.data.user_id == request.auth.uid) || isAdmin();
       allow create: if isOwner(userId)
         && isValidId(paymentId)
         && isValidDasPayment(incoming())
+        && incoming().user_id == request.auth.uid
         && incoming().updated_at == request.time;
-      allow update: if isOwner(userId)
+      allow update: if (isOwner(userId) || isAdmin())
         && isValidId(paymentId)
         && isValidDasPayment(incoming())
         && incoming().user_id == existing().user_id
@@ -366,29 +595,40 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pago_em', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pago_em', 'data_acolhimento', 'updated_at'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['valor', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['valor', 'principal', 'multa', 'juros', 'apurado', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['beneficio_inss', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['apurado', 'updated_at'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['guia_path', 'updated_at'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['comprovante_path', 'updated_at'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'valor',
+            'principal',
+            'multa',
+            'juros',
+            'apurado',
+            'beneficio_inss',
             'vencimento',
+            'data_acolhimento',
             'codigo_barras_ou_pix',
             'observacoes',
             'updated_at'
           ])
         );
-      allow delete: if isOwner(userId) && isValidId(paymentId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(paymentId);
     }
 
     match /users/{userId}/quotes/{quoteId} {
-      allow get: if isOwner(userId) && isValidId(quoteId);
-      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(quoteId);
+      allow list: if (isOwner(userId) && resource.data.user_id == request.auth.uid) || isAdmin();
       allow create: if isOwner(userId)
         && isValidId(quoteId)
         && isValidQuote(incoming())
+        && incoming().user_id == request.auth.uid
         && incoming().created_at == request.time
         && incoming().updated_at == request.time;
-      allow update: if isOwner(userId)
+      allow update: if (isOwner(userId) || isAdmin())
         && isValidId(quoteId)
         && isValidQuote(incoming())
         && incoming().user_id == existing().user_id
@@ -412,18 +652,18 @@ service cloud.firestore {
             'updated_at'
           ])
         );
-      allow delete: if isOwner(userId) && isValidId(quoteId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(quoteId);
     }
 
     match /users/{userId}/das_files/{fileId} {
-      allow get: if isOwner(userId) && isValidId(fileId);
-      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(fileId);
+      allow list: if (isOwner(userId) && resource.data.user_id == request.auth.uid) || isAdmin();
       allow create: if isOwner(userId)
         && isValidId(fileId)
-        && isValidDasFile(incoming())
+        && isValidBinaryFile(incoming())
         && incoming().created_at == request.time;
       allow update: if false;
-      allow delete: if isOwner(userId) && isValidId(fileId);
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(fileId);
     }
   }
 }

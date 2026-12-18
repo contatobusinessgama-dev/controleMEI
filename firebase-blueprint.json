@@ -2,7 +2,7 @@
   "entities": {
     "BusinessProfile": {
       "title": "BusinessProfile",
-      "description": "Perfil empresarial e preferências globais do MEI.",
+      "description": "Perfil empresarial, assinatura e preferências globais do MEI/Personal.",
       "type": "object",
       "properties": {
         "user_id": { "type": "string", "maxLength": 128 },
@@ -28,9 +28,68 @@
         "default_das_amount": { "type": "number" },
         "default_das_due_day": { "type": "number" },
         "theme": { "type": "string", "enum": ["dark", "light"] },
+        "role": { "type": "string", "enum": ["client", "admin"] },
+        "plan_status": { "type": "string", "enum": ["active", "pending_payment", "awaiting_review", "expired", "blocked"] },
+        "plan_expires_at": { "type": "string", "maxLength": 40 },
+        "monthly_nfse_limit": { "type": "number" },
+        "admin_notes": { "type": "string", "maxLength": 1000 },
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["user_id", "app_title", "nfse_whatsapp_target", "nfse_message_template", "default_das_due_day", "theme", "updated_at"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Configurações globais de plano, Pix e suporte da plataforma.",
+      "type": "object",
+      "properties": {
+        "plan_name": { "type": "string", "maxLength": 80 },
+        "plan_price": { "type": "number" },
+        "default_monthly_nfse_limit": { "type": "number" },
+        "pix_key": { "type": "string", "maxLength": 120 },
+        "pix_key_type": { "type": "string", "maxLength": 40 },
+        "support_whatsapp": { "type": "string", "maxLength": 30 },
+        "support_email": { "type": "string", "maxLength": 160 },
+        "global_notice": { "type": "string", "maxLength": 500 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["plan_name", "plan_price", "default_monthly_nfse_limit", "pix_key", "pix_key_type", "support_whatsapp", "support_email", "updated_at"]
+    },
+    "PaymentProof": {
+      "title": "PaymentProof",
+      "description": "Comprovante Pix enviado pelo usuário para liberação de conta.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "user_email": { "type": "string", "maxLength": 160 },
+        "company_name": { "type": "string", "maxLength": 160 },
+        "payer_name": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "file_path": { "type": "string", "maxLength": 300 },
+        "file_name": { "type": "string", "maxLength": 200 },
+        "mime_type": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["em_analise", "aprovado", "rejeitado"] },
+        "rejection_reason": { "type": "string", "maxLength": 500 },
+        "reviewed_by": { "type": "string", "maxLength": 160 },
+        "reviewed_at": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "user_email", "company_name", "amount", "file_name", "mime_type", "status", "created_at", "updated_at"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Registro de auditoria de ações administrativas.",
+      "type": "object",
+      "properties": {
+        "admin_id": { "type": "string", "maxLength": 128 },
+        "admin_email": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "target_user_id": { "type": "string", "maxLength": 128 },
+        "target_email": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["admin_id", "admin_email", "action", "details", "created_at"]
     },
     "NfseRequest": {
       "title": "NfseRequest",
@@ -64,7 +123,7 @@
     },
     "DasPayment": {
       "title": "DasPayment",
-      "description": "Guia mensal do DAS-MEI.",
+      "description": "Guia mensal do DAS-MEI no modelo PGMEI.",
       "type": "object",
       "properties": {
         "user_id": { "type": "string", "maxLength": 128 },
@@ -73,6 +132,12 @@
         "competencia": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
         "vencimento": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "valor": { "type": "number" },
+        "principal": { "type": "number" },
+        "multa": { "type": "number" },
+        "juros": { "type": "number" },
+        "apurado": { "type": "boolean" },
+        "beneficio_inss": { "type": "boolean" },
+        "data_acolhimento": { "type": "string", "maxLength": 10 },
         "status": { "type": "string", "enum": ["pendente", "pago", "vencido"] },
         "codigo_barras_ou_pix": { "type": "string", "maxLength": 500 },
         "guia_path": { "type": "string", "maxLength": 300 },
@@ -119,9 +184,38 @@
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["user_id", "file_name", "mime_type", "data_url", "created_at"]
+    },
+    "PaymentProofFile": {
+      "title": "PaymentProofFile",
+      "description": "Arquivo privado de comprovante Pix enviado para aprovação.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "file_name": { "type": "string", "maxLength": 200 },
+        "mime_type": { "type": "string", "maxLength": 80 },
+        "data_url": { "type": "string", "maxLength": 950000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "file_name", "mime_type", "data_url", "created_at"]
     }
   },
   "firestore": {
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Configurações globais da plataforma."
+    },
+    "/payment_proofs/{proofId}": {
+      "schema": { "$ref": "#/entities/PaymentProof" },
+      "description": "Comprovantes Pix para liberação de acesso."
+    },
+    "/payment_proof_files/{fileId}": {
+      "schema": { "$ref": "#/entities/PaymentProofFile" },
+      "description": "Arquivos compactos de comprovantes Pix."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Logs imutáveis de auditoria administrativa."
+    },
     "/users/{userId}/profile/{profileId}": {
       "schema": { "$ref": "#/entities/BusinessProfile" },
       "description": "Configurações globais e identidade do MEI."

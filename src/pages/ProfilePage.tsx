@@ -522,7 +522,7 @@ export function ProfilePage() {
   };
 
   const inputCls = (field?: string) =>
-    `w-full h-11 px-3.5 rounded-xl border text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+    `w-full h-11 px-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
       field && formErrors[field]
         ? 'border-rose-500'
         : 'border-slate-200 dark:border-slate-700/80'
@@ -1009,7 +1009,7 @@ export function ProfilePage() {
                 rows={13}
                 value={templateText}
                 onChange={(e) => setTemplateText(e.target.value)}
-                className={`w-full p-3.5 rounded-xl border font-mono text-xs leading-relaxed bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                className={`w-full p-3.5 rounded-xl border font-mono text-base sm:text-xs leading-relaxed bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
                   formErrors.nfse_message_template
                     ? 'border-rose-500'
                     : 'border-slate-200 dark:border-slate-700/80'
@@ -1158,7 +1158,7 @@ export function ProfilePage() {
         <button
           type="button"
           onClick={() => signOut()}
-          className="h-10 px-4 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold inline-flex items-center gap-2 self-start"
+          className="min-h-[44px] sm:h-10 px-4 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold inline-flex items-center gap-2 self-start"
         >
           <LogOut className="h-4 w-4" />
           <span>Sair da conta</span>

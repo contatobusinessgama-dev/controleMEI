@@ -35,6 +35,7 @@ import {
   RotateCcw,
   X,
   Loader2,
+  CheckSquare,
 } from 'lucide-react';
 import {
   db,
@@ -46,7 +47,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext';
 import { useToast } from '../components/Toast';
-import type { DasPayment, DasStatus } from '../types/database';
+import type { DasPayment } from '../types/database';
 import {
   MONTH_NAMES_PT,
   blobToDataUrl,
@@ -58,10 +59,13 @@ import {
   parseCurrencyInput,
 } from '../utils/br';
 
-function getEffectiveStatus(item: DasPayment, todayIso: string): DasStatus {
-  if (item.status === 'pago') return 'pago';
+type PgmeiStatus = 'liquidado' | 'a_vencer' | 'vencido' | 'nao_apurado';
+
+function getPgmeiStatus(item: DasPayment, todayIso: string): PgmeiStatus {
+  if (item.status === 'pago') return 'liquidado';
+  if (item.apurado === false) return 'nao_apurado';
   if (item.vencimento < todayIso) return 'vencido';
-  return 'pendente';
+  return 'a_vencer';
 }
 
 function buildDueDate(ano: number, mes: number, dueDay: number): string {
@@ -69,7 +73,17 @@ function buildDueDate(ano: number, mes: number, dueDay: number): string {
   const nextYear = mes === 12 ? ano + 1 : ano;
   const maxDayInMonth = new Date(nextYear, nextMonth, 0).getDate();
   const safeDay = Math.min(Math.max(1, dueDay), maxDayInMonth);
-  return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+  const date = new Date(nextYear, nextMonth - 1, safeDay);
+  const dayOfWeek = date.getDay();
+  if (dayOfWeek === 6) {
+    date.setDate(date.getDate() + 2);
+  } else if (dayOfWeek === 0) {
+    date.setDate(date.getDate() + 1);
+  }
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function DasPage() {
@@ -79,13 +93,19 @@ export function DasPage() {
   const queryClient = useQueryClient();
 
   const currentYear = new Date().getFullYear();
+  const [draftYear, setDraftYear] = useState<number>(currentYear);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
-  const [inlineDrafts, setInlineDrafts] = useState<Record<string, string>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingItem, setEditingItem] = useState<DasPayment | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
 
-  const [modalValor, setModalValor] = useState('');
+  const [modalApurado, setModalApurado] = useState(true);
+  const [modalBeneficioInss, setModalBeneficioInss] = useState(false);
+  const [modalPrincipal, setModalPrincipal] = useState('');
+  const [modalMulta, setModalMulta] = useState('');
+  const [modalJuros, setModalJuros] = useState('');
   const [modalVencimento, setModalVencimento] = useState('');
+  const [modalDataAcolhimento, setModalDataAcolhimento] = useState('');
   const [modalCodigo, setModalCodigo] = useState('');
   const [modalObs, setModalObs] = useState('');
 
@@ -114,6 +134,23 @@ export function DasPage() {
         const snap = await getDocs(q);
         const list: DasPayment[] = snap.docs.map((d) => {
           const data = d.data();
+          const valorNum = Number(data.valor ?? 0);
+          const principalNum =
+            data.principal !== undefined && data.principal !== null
+              ? Number(data.principal)
+              : valorNum;
+          const multaNum = Number(data.multa ?? 0);
+          const jurosNum = Number(data.juros ?? 0);
+          const statusVal = (data.status as DasPayment['status']) ?? 'pendente';
+          const pagoEmVal = (data.pago_em as string | null) ?? null;
+          const apuradoVal =
+            typeof data.apurado === 'boolean'
+              ? data.apurado
+              : statusVal === 'pago' || valorNum > 0;
+          const acolhimentoVal =
+            (data.data_acolhimento as string | null) ??
+            (pagoEmVal ? pagoEmVal.slice(0, 10) : null);
+
           return {
             id: d.id,
             user_id: String(data.user_id),
@@ -121,13 +158,19 @@ export function DasPage() {
             mes: Number(data.mes),
             competencia: String(data.competencia),
             vencimento: String(data.vencimento),
-            valor: Number(data.valor ?? 0),
-            status: (data.status as DasStatus) ?? 'pendente',
+            valor: valorNum,
+            principal: principalNum,
+            multa: multaNum,
+            juros: jurosNum,
+            apurado: apuradoVal,
+            beneficio_inss: Boolean(data.beneficio_inss ?? false),
+            data_acolhimento: acolhimentoVal,
+            status: statusVal,
             codigo_barras_ou_pix: (data.codigo_barras_ou_pix as string | null) ?? null,
             guia_path: (data.guia_path as string | null) ?? null,
             comprovante_path: (data.comprovante_path as string | null) ?? null,
             observacoes: (data.observacoes as string | null) ?? null,
-            pago_em: (data.pago_em as string | null) ?? null,
+            pago_em: pagoEmVal,
             updated_at: timestampToIso(data.updated_at),
           };
         });
@@ -144,23 +187,34 @@ export function DasPage() {
   const summary = useMemo(() => {
     let totalPago = 0;
     let totalAberto = 0;
-    let mesesPagos = 0;
+    let mesesLiquidados = 0;
     let vencidas = 0;
 
     for (const p of payments) {
-      const effective = getEffectiveStatus(p, todayIso);
+      const pgmei = getPgmeiStatus(p, todayIso);
       const val = Number(p.valor) || 0;
-      if (effective === 'pago') {
+      if (pgmei === 'liquidado') {
         totalPago += val;
-        mesesPagos += 1;
+        mesesLiquidados += 1;
       } else {
-        totalAberto += val;
-        if (effective === 'vencido') vencidas += 1;
+        if (pgmei !== 'nao_apurado') {
+          totalAberto += val;
+        }
+        if (pgmei === 'vencido') vencidas += 1;
       }
     }
 
-    return { totalPago, totalAberto, mesesPagos, vencidas };
+    return { totalPago, totalAberto, mesesLiquidados, vencidas };
   }, [payments, todayIso]);
+
+  const handleConfirmYear = () => {
+    setSelectedIds([]);
+    if (draftYear !== selectedYear) {
+      setSelectedYear(draftYear);
+    } else {
+      refetch();
+    }
+  };
 
   const generateYearMutation = useMutation({
     mutationFn: async () => {
@@ -186,7 +240,13 @@ export function DasPage() {
             competencia: docId,
             vencimento: buildDueDate(selectedYear, mes, dueDay),
             valor: defaultAmount,
-            status: 'pendente' as DasStatus,
+            principal: defaultAmount,
+            multa: 0,
+            juros: 0,
+            apurado: defaultAmount > 0,
+            beneficio_inss: false,
+            data_acolhimento: null,
+            status: 'pendente' as DasPayment['status'],
             codigo_barras_ou_pix: null,
             guia_path: null,
             comprovante_path: null,
@@ -202,6 +262,10 @@ export function DasPage() {
         ) {
           batch.update(docRef, {
             valor: defaultAmount,
+            principal: defaultAmount,
+            multa: 0,
+            juros: 0,
+            apurado: true,
             updated_at: serverTimestamp(),
           });
           updated += 1;
@@ -233,15 +297,15 @@ export function DasPage() {
         });
       } else {
         showToast({
-          title: `Competências de ${selectedYear} atualizadas`,
-          description: `${res.inserted} mês(es) criado(s) e ${res.updated} ajustado(s) com o valor padrão.`,
+          title: `Períodos de ${selectedYear} atualizados`,
+          description: `${res.inserted} período(s) criado(s) e ${res.updated} ajustado(s).`,
           variant: 'success',
         });
       }
     },
     onError: (err: Error) => {
       showToast({
-        title: 'Erro ao gerar meses do ano',
+        title: 'Erro ao gerar períodos do ano',
         description: err.message,
         variant: 'error',
       });
@@ -254,7 +318,7 @@ export function DasPage() {
       patch,
     }: {
       id: string;
-      patch: Partial<DasPayment>;
+      patch: Record<string, unknown>;
     }) => {
       const path = `users/${user!.uid}/das_payments/${id}`;
       try {
@@ -280,67 +344,163 @@ export function DasPage() {
     },
   });
 
+  const batchStatusMutation = useMutation({
+    mutationFn: async ({
+      ids,
+      markPaid,
+    }: {
+      ids: string[];
+      markPaid: boolean;
+    }) => {
+      if (!user || ids.length === 0) return;
+      const batch = writeBatch(db);
+      const nowIso = new Date().toISOString();
+      const acolhimentoIso = nowIso.slice(0, 10);
+
+      for (const id of ids) {
+        const ref = doc(db, 'users', user.uid, 'das_payments', id);
+        batch.update(ref, {
+          status: markPaid ? 'pago' : 'pendente',
+          pago_em: markPaid ? nowIso : null,
+          data_acolhimento: markPaid ? acolhimentoIso : null,
+          updated_at: serverTimestamp(),
+        });
+      }
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `users/${user.uid}/das_payments`
+        );
+      }
+    },
+    onSuccess: (_res, vars) => {
+      setSelectedIds([]);
+      queryClient.invalidateQueries({
+        queryKey: ['dasPayments', user?.uid, selectedYear],
+      });
+      showToast({
+        title: vars.markPaid
+          ? `${vars.ids.length} período(s) liquidado(s)`
+          : `${vars.ids.length} período(s) reaberto(s)`,
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      showToast({
+        title: 'Erro na ação em lote',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
   const handleTogglePaid = async (item: DasPayment) => {
     const isPaid = item.status === 'pago';
+    const nowIso = new Date().toISOString();
     await updatePaymentMutation.mutateAsync({
       id: item.id,
       patch: {
         status: isPaid ? 'pendente' : 'pago',
-        pago_em: isPaid ? null : new Date().toISOString(),
+        pago_em: isPaid ? null : nowIso,
+        data_acolhimento: isPaid ? null : nowIso.slice(0, 10),
       },
     });
     showToast({
       title: isPaid
-        ? `${MONTH_NAMES_PT[item.mes - 1]} reaberto como pendente`
-        : `${MONTH_NAMES_PT[item.mes - 1]} marcado como pago`,
+        ? `${MONTH_NAMES_PT[item.mes - 1]} reaberto`
+        : `${MONTH_NAMES_PT[item.mes - 1]} marcado como Liquidado`,
       variant: 'success',
     });
   };
 
-  const handleInlineValueCommit = async (item: DasPayment) => {
-    const draft = inlineDrafts[item.id];
-    if (draft === undefined) return;
-    const numeric = parseCurrencyInput(draft);
-    setInlineDrafts((prev) => {
-      const next = { ...prev };
-      delete next[item.id];
-      return next;
-    });
-    if (numeric === Number(item.valor)) return;
+  const handleToggleApurado = async (item: DasPayment) => {
+    const nextVal = !(item.apurado ?? true);
     await updatePaymentMutation.mutateAsync({
       id: item.id,
-      patch: { valor: numeric },
+      patch: { apurado: nextVal },
     });
-    showToast({
-      title: `Valor de ${MONTH_NAMES_PT[item.mes - 1]} atualizado`,
-      variant: 'success',
+  };
+
+  const handleToggleBeneficioInss = async (item: DasPayment) => {
+    const nextVal = !Boolean(item.beneficio_inss);
+    await updatePaymentMutation.mutateAsync({
+      id: item.id,
+      patch: { beneficio_inss: nextVal },
     });
+  };
+
+  const allSelected =
+    payments.length > 0 && payments.every((p) => selectedIds.includes(p.id));
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(payments.map((p) => p.id));
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   };
 
   const openEditModal = (item: DasPayment) => {
+    const principalVal =
+      item.principal !== undefined && item.principal !== null
+        ? Number(item.principal)
+        : Number(item.valor ?? 0);
     setEditingItem(item);
-    setModalValor(numberToCurrencyInput(Number(item.valor)));
+    setModalApurado(item.apurado ?? true);
+    setModalBeneficioInss(Boolean(item.beneficio_inss));
+    setModalPrincipal(numberToCurrencyInput(principalVal));
+    setModalMulta(numberToCurrencyInput(Number(item.multa ?? 0)));
+    setModalJuros(numberToCurrencyInput(Number(item.juros ?? 0)));
     setModalVencimento(item.vencimento);
+    setModalDataAcolhimento(item.data_acolhimento ?? '');
     setModalCodigo(item.codigo_barras_ou_pix ?? '');
     setModalObs(item.observacoes ?? '');
   };
 
+  const modalTotalCalc = useMemo(() => {
+    return (
+      parseCurrencyInput(modalPrincipal) +
+      parseCurrencyInput(modalMulta) +
+      parseCurrencyInput(modalJuros)
+    );
+  }, [modalPrincipal, modalMulta, modalJuros]);
+
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem) return;
-    const valorNum = parseCurrencyInput(modalValor);
+    const principalNum = parseCurrencyInput(modalPrincipal);
+    const multaNum = parseCurrencyInput(modalMulta);
+    const jurosNum = parseCurrencyInput(modalJuros);
+    const totalNum = principalNum + multaNum + jurosNum;
+
     await updatePaymentMutation.mutateAsync({
       id: editingItem.id,
       patch: {
-        valor: valorNum,
+        valor: totalNum,
+        principal: principalNum,
+        multa: multaNum,
+        juros: jurosNum,
+        apurado: modalApurado,
+        beneficio_inss: modalBeneficioInss,
         vencimento: modalVencimento,
+        data_acolhimento: modalDataAcolhimento.trim() || null,
         codigo_barras_ou_pix: modalCodigo.trim() || null,
         observacoes: modalObs.trim() || null,
       },
     });
     setEditingItem(null);
     showToast({
-      title: 'Alterações salvas',
+      title: 'Período atualizado',
       variant: 'success',
     });
   };
@@ -372,7 +532,6 @@ export function DasPage() {
         await uploadBytes(sRef, file, { contentType: file.type });
         savedRef = cloudPath;
       } catch {
-        // Fallback to private Firestore document for files <= 650 KB
         if (file.size > 650 * 1024) {
           throw new Error(
             'Arquivo maior que 650 KB e o bucket de Storage ainda não foi ativado.'
@@ -491,7 +650,7 @@ export function DasPage() {
   const handleExportCsv = () => {
     if (payments.length === 0) {
       showToast({
-        title: 'Nenhum mês para exportar',
+        title: 'Nenhum período para exportar',
         description: 'Gere os meses do ano antes de exportar.',
         variant: 'warning',
       });
@@ -499,12 +658,16 @@ export function DasPage() {
     }
 
     const headers = [
-      'Competência',
-      'Mês',
-      'Vencimento',
-      'Valor (R$)',
-      'Status',
-      'Pago em',
+      'Período de Apuração',
+      'Apurado',
+      'Benefício INSS',
+      'Situação',
+      'Principal (R$)',
+      'Multa (R$)',
+      'Juros (R$)',
+      'Total (R$)',
+      'Data de Vencimento',
+      'Data de Acolhimento',
       'Código de Barras / Pix',
       'Observações',
     ];
@@ -512,16 +675,26 @@ export function DasPage() {
     const escapeCsv = (v: string) => `"${v.replace(/"/g, '""')}"`;
 
     const rows = payments.map((p) => {
-      const effective = getEffectiveStatus(p, todayIso);
-      const statusLabel =
-        effective === 'pago' ? 'Pago' : effective === 'vencido' ? 'Vencido' : 'Pendente';
+      const pgmei = getPgmeiStatus(p, todayIso);
+      const situacaoLabel =
+        pgmei === 'liquidado'
+          ? 'Liquidado'
+          : pgmei === 'vencido'
+          ? 'Vencido'
+          : pgmei === 'nao_apurado'
+          ? 'Não Apurado'
+          : 'A Vencer';
       return [
-        p.competencia,
         `${MONTH_NAMES_PT[p.mes - 1]}/${p.ano}`,
-        formatDateBR(p.vencimento),
+        p.apurado === false ? 'Não' : 'Sim',
+        p.beneficio_inss ? 'Sim' : 'Não',
+        situacaoLabel,
+        Number(p.principal ?? p.valor).toFixed(2).replace('.', ','),
+        Number(p.multa ?? 0).toFixed(2).replace('.', ','),
+        Number(p.juros ?? 0).toFixed(2).replace('.', ','),
         Number(p.valor).toFixed(2).replace('.', ','),
-        statusLabel,
-        p.pago_em ? formatDateBR(p.pago_em.slice(0, 10)) : '',
+        formatDateBR(p.vencimento),
+        p.data_acolhimento ? formatDateBR(p.data_acolhimento) : '',
         p.codigo_barras_ou_pix ?? '',
         p.observacoes ?? '',
       ]
@@ -534,69 +707,91 @@ export function DasPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `das-${selectedYear}.csv`;
+    link.download = `pgmei-das-${selectedYear}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
-  const renderStatusBadge = (status: DasStatus) => {
-    if (status === 'pago') {
+  const renderSituacao = (status: PgmeiStatus) => {
+    if (status === 'liquidado') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-medium whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400 text-xs whitespace-nowrap">
           <CheckCircle2 className="h-3.5 w-3.5" />
-          Pago
+          Liquidado
         </span>
       );
     }
     if (status === 'vencido') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-rose-500/25 bg-rose-500/12 text-rose-700 dark:text-rose-300 text-xs font-medium whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400 text-xs whitespace-nowrap">
           <AlertTriangle className="h-3.5 w-3.5" />
           Vencido
         </span>
       );
     }
+    if (status === 'nao_apurado') {
+      return (
+        <span className="inline-flex items-center gap-1 font-medium text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap">
+          Não Apurado
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-500/25 bg-amber-500/12 text-amber-700 dark:text-amber-300 text-xs font-medium whitespace-nowrap">
+      <span className="inline-flex items-center gap-1 font-semibold text-sky-700 dark:text-sky-400 text-xs whitespace-nowrap">
         <Clock className="h-3.5 w-3.5" />
-        Pendente
+        A Vencer
       </span>
     );
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Gestão de DAS
+            Gestão de DAS (PGMEI)
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Controle mensal das guias DAS-MEI, vencimentos, códigos Pix/barras e comprovantes.
+            Apuração mensal no padrão PGMEI com vencimentos em dias úteis, multa/juros e anexos privados.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Selecionar ano"
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
-            className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B24] text-sm font-medium text-slate-900 dark:text-slate-100 font-mono"
-          >
-            {yearOptions.map((yr) => (
-              <option key={yr} value={yr}>
-                {yr}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] px-3 py-1.5">
+            <label
+              htmlFor="das-year-select"
+              className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
+            >
+              Informe o Ano-Calendário:
+            </label>
+            <select
+              id="das-year-select"
+              value={draftYear}
+              onChange={(e) => setDraftYear(Number(e.target.value))}
+              className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleConfirmYear}
+              className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+            >
+              Ok
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={() => generateYearMutation.mutate()}
             disabled={generateYearMutation.isPending}
-            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             {generateYearMutation.isPending ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -609,10 +804,10 @@ export function DasPage() {
           <button
             type="button"
             onClick={handleExportCsv}
-            className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B24] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B24] hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
-            <span>Exportar CSV do ano</span>
+            <span>Exportar CSV</span>
           </button>
         </div>
       </div>
@@ -638,7 +833,7 @@ export function DasPage() {
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] p-5 space-y-1.5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total em Aberto / Pendente
+            Total em Aberto ({selectedYear})
           </p>
           <p className="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
             {formatCurrencyBRL(summary.totalAberto)}
@@ -647,11 +842,11 @@ export function DasPage() {
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] p-5 space-y-1.5">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Meses Pagos no Ano
+            Meses Liquidados
           </p>
           <div className="flex items-baseline justify-between gap-2">
             <p className="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {summary.mesesPagos}/12
+              {summary.mesesLiquidados}/12
             </p>
             {summary.vencidas > 0 ? (
               <span className="text-xs font-medium text-rose-500">
@@ -678,12 +873,12 @@ export function DasPage() {
       ) : isError ? (
         <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-5 flex items-center justify-between gap-4">
           <p className="text-sm text-rose-700 dark:text-rose-200">
-            Não foi possível carregar as guias DAS de {selectedYear}.
+            Não foi possível carregar os períodos de {selectedYear}.
           </p>
           <button
             type="button"
             onClick={() => refetch()}
-            className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-medium"
+            className="min-h-[44px] px-4 rounded-xl bg-rose-600 text-white text-xs font-medium"
           >
             Tentar novamente
           </button>
@@ -693,221 +888,339 @@ export function DasPage() {
           <CalendarPlus className="h-9 w-9 mx-auto text-emerald-500" />
           <div className="space-y-1">
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Nenhum mês gerado para {selectedYear}
+              Nenhum período gerado para {selectedYear}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Clique no botão abaixo para criar automaticamente os 12 meses de {selectedYear} usando o valor padrão e o dia de vencimento configurados no seu Perfil.
+              Clique no botão abaixo para gerar automaticamente os 12 períodos de apuração de {selectedYear} com o valor padrão e vencimento útil configurados.
             </p>
           </div>
           <button
             type="button"
             onClick={() => generateYearMutation.mutate()}
             disabled={generateYearMutation.isPending}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition-colors"
           >
             <CalendarPlus className="h-4 w-4" />
             <span>Gerar 12 meses de {selectedYear}</span>
           </button>
         </div>
       ) : (
-        <>
-          <div className="hidden md:block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-50/80 dark:bg-[#0F151D]">
-                    <th className="py-3.5 px-4">Competência</th>
-                    <th className="py-3.5 px-4">Vencimento</th>
-                    <th className="py-3.5 px-4">Valor (R$)</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-4">Anexos</th>
-                    <th className="py-3.5 px-4 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                  {payments.map((item) => {
-                    const effectiveStatus = getEffectiveStatus(item, todayIso);
-                    const draftVal =
-                      inlineDrafts[item.id] ?? numberToCurrencyInput(Number(item.valor));
-
-                    return (
-                      <tr
-                        key={item.id}
-                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
-                      >
-                        <td className="py-3.5 px-4 font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                          {MONTH_NAMES_PT[item.mes - 1]}/{item.ano}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                          {formatDateBR(item.vencimento)}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="relative w-32">
-                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400">
-                              R$
-                            </span>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              aria-label={`Valor de ${MONTH_NAMES_PT[item.mes - 1]}`}
-                              value={draftVal}
-                              onChange={(e) =>
-                                setInlineDrafts((prev) => ({
-                                  ...prev,
-                                  [item.id]: maskCurrencyInput(e.target.value),
-                                }))
-                              }
-                              onBlur={() => handleInlineValueCommit(item)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  (e.currentTarget as HTMLInputElement).blur();
-                                }
-                              }}
-                              className="w-full h-9 pl-8 pr-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0B0F14] font-mono text-xs text-right tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                            />
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          {renderStatusBadge(effectiveStatus)}
-                        </td>
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            {item.guia_path ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDownloadDoc(
-                                    item.guia_path!,
-                                    `guia-das-${item.competencia}.pdf`
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <FileText className="h-3.5 w-3.5 text-emerald-500" />
-                                Guia
-                              </button>
-                            ) : null}
-                            {item.comprovante_path ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDownloadDoc(
-                                    item.comprovante_path!,
-                                    `comprovante-das-${item.competencia}.pdf`
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <Receipt className="h-3.5 w-3.5 text-sky-500" />
-                                Comp.
-                              </button>
-                            ) : null}
-                            {!item.guia_path && !item.comprovante_path ? (
-                              <span className="text-xs text-slate-400">—</span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(item)}
-                              className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              <span>Detalhes</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePaid(item)}
-                              className={`h-9 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                                item.status === 'pago'
-                                  ? 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                              }`}
-                            >
-                              {item.status === 'pago' ? (
-                                <>
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                  <span>Reabrir</span>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  <span>Marcar como Pago</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] overflow-hidden shadow-sm">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F151D] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckSquare className="h-4 w-4 text-emerald-500 shrink-0" />
+              <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100">
+                Selecione o(s) período(s) de apuração:
+              </p>
             </div>
+
+            {selectedIds.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {selectedIds.length} selecionado(s)
+                </span>
+                <button
+                  type="button"
+                  disabled={batchStatusMutation.isPending}
+                  onClick={() =>
+                    batchStatusMutation.mutate({ ids: selectedIds, markPaid: true })
+                  }
+                  className="min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Liquidar selecionados</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchStatusMutation.isPending}
+                  onClick={() =>
+                    batchStatusMutation.mutate({ ids: selectedIds, markPaid: false })
+                  }
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reabrir selecionados</span>
+                </button>
+              </div>
+            ) : null}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:hidden">
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-[#0D131B] text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  <th rowSpan={2} className="py-2.5 px-3 text-center align-middle w-10">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Selecionar todos os períodos"
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                  </th>
+                  <th rowSpan={2} className="py-2.5 px-3 align-middle whitespace-nowrap">
+                    Período de Apuração
+                  </th>
+                  <th rowSpan={2} className="py-2.5 px-3 text-center align-middle whitespace-nowrap">
+                    Apurado
+                  </th>
+                  <th rowSpan={2} className="py-2.5 px-3 text-center align-middle whitespace-nowrap">
+                    Benefício INSS
+                  </th>
+                  <th rowSpan={2} className="py-2.5 px-3 text-center align-middle whitespace-nowrap">
+                    Situação
+                  </th>
+                  <th
+                    colSpan={6}
+                    className="py-2 px-3 text-center border-b border-l border-slate-200 dark:border-slate-800 text-sky-800 dark:text-sky-300 whitespace-nowrap"
+                  >
+                    Resumo do DAS a ser gerado
+                  </th>
+                  <th rowSpan={2} className="py-2.5 px-3 text-right align-middle border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                    Ações
+                  </th>
+                </tr>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-[#0D131B] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  <th className="py-2 px-3 text-right border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                    Principal
+                  </th>
+                  <th className="py-2 px-3 text-right whitespace-nowrap">Multa</th>
+                  <th className="py-2 px-3 text-right whitespace-nowrap">Juros</th>
+                  <th className="py-2 px-3 text-right whitespace-nowrap">Total</th>
+                  <th className="py-2 px-3 text-center whitespace-nowrap">
+                    Data de Vencimento
+                  </th>
+                  <th className="py-2 px-3 text-center whitespace-nowrap">
+                    Data de Acolhimento
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                {payments.map((item) => {
+                  const pgmei = getPgmeiStatus(item, todayIso);
+                  const isApurado = item.apurado !== false;
+                  const hideResumoNumbers = !isApurado || pgmei === 'liquidado';
+                  const principalVal = Number(item.principal ?? item.valor ?? 0);
+                  const multaVal = Number(item.multa ?? 0);
+                  const jurosVal = Number(item.juros ?? 0);
+                  const totalVal = Number(item.valor ?? principalVal + multaVal + jurosVal);
+                  const acolhimentoDate =
+                    item.data_acolhimento || item.vencimento;
+
+                  return (
+                    <tr
+                      key={item.id}
+                      className="hover:bg-slate-50/90 dark:hover:bg-slate-800/35 transition-colors"
+                    >
+                      <td className="py-3 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleSelectRow(item.id)}
+                          aria-label={`Selecionar ${MONTH_NAMES_PT[item.mes - 1]}/${item.ano}`}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3 px-3 font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                        {MONTH_NAMES_PT[item.mes - 1]}/{item.ano}
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleApurado(item)}
+                          title="Clique para alternar apuração"
+                          className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                            isApurado
+                              ? 'text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                              : 'text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {isApurado ? 'Sim' : 'Não'}
+                        </button>
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(item.beneficio_inss)}
+                          onChange={() => handleToggleBeneficioInss(item)}
+                          aria-label={`Benefício INSS em ${MONTH_NAMES_PT[item.mes - 1]}`}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        {renderSituacao(pgmei)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-100 dark:border-slate-800/80 whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatCurrencyBRL(principalVal)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatCurrencyBRL(multaVal)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatCurrencyBRL(jurosVal)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatCurrencyBRL(totalVal)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatDateBR(item.vencimento)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {hideResumoNumbers ? '-' : formatDateBR(acolhimentoDate)}
+                      </td>
+                      <td className="py-3 px-3 text-right border-l border-slate-100 dark:border-slate-800/80 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {item.guia_path ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadDoc(
+                                  item.guia_path!,
+                                  `guia-das-${item.competencia}.pdf`
+                                )
+                              }
+                              title="Baixar Guia PDF"
+                              className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                          {item.comprovante_path ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadDoc(
+                                  item.comprovante_path!,
+                                  `comprovante-das-${item.competencia}.pdf`
+                                )
+                              }
+                              title="Baixar Comprovante"
+                              className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            <span>Detalhes</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePaid(item)}
+                            className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                              item.status === 'pago'
+                                ? 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            }`}
+                          >
+                            {item.status === 'pago' ? (
+                              <>
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>Reabrir</span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Liquidar</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
             {payments.map((item) => {
-              const effectiveStatus = getEffectiveStatus(item, todayIso);
-              const draftVal =
-                inlineDrafts[item.id] ?? numberToCurrencyInput(Number(item.valor));
+              const pgmei = getPgmeiStatus(item, todayIso);
+              const isApurado = item.apurado !== false;
+              const hideResumoNumbers = !isApurado || pgmei === 'liquidado';
+              const principalVal = Number(item.principal ?? item.valor ?? 0);
+              const multaVal = Number(item.multa ?? 0);
+              const jurosVal = Number(item.juros ?? 0);
+              const totalVal = Number(item.valor ?? principalVal + multaVal + jurosVal);
 
               return (
-                <div
-                  key={item.id}
-                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] p-4 space-y-3.5"
-                >
+                <div key={item.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    <label className="flex items-center gap-2.5 cursor-pointer min-h-[28px]">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(item.id)}
+                        onChange={() => toggleSelectRow(item.id)}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span className="font-display text-base font-semibold text-slate-900 dark:text-white">
                         {MONTH_NAMES_PT[item.mes - 1]}/{item.ano}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                        Vencimento: {formatDateBR(item.vencimento)}
-                      </p>
+                      </span>
+                    </label>
+                    {renderSituacao(pgmei)}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleApurado(item)}
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F14] flex items-center justify-between text-slate-700 dark:text-slate-200"
+                    >
+                      <span>Apurado:</span>
+                      <strong className="font-semibold">{isApurado ? 'Sim' : 'Não'}</strong>
+                    </button>
+
+                    <label className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F14] flex items-center justify-between text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <span>Benefício INSS:</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(item.beneficio_inss)}
+                        onChange={() => handleToggleBeneficioInss(item)}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F14] p-3 grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">Total DAS:</span>{' '}
+                      <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                        {hideResumoNumbers ? '-' : formatCurrencyBRL(totalVal)}
+                      </strong>
                     </div>
-                    {renderStatusBadge(effectiveStatus)}
+                    <div className="text-right">
+                      <span className="text-slate-500 dark:text-slate-400">Vencimento:</span>{' '}
+                      <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
+                        {hideResumoNumbers ? '-' : formatDateBR(item.vencimento)}
+                      </strong>
+                    </div>
+                    {!hideResumoNumbers && (multaVal > 0 || jurosVal > 0) ? (
+                      <div className="col-span-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        Principal {formatCurrencyBRL(principalVal)} · Multa{' '}
+                        {formatCurrencyBRL(multaVal)} · Juros {formatCurrencyBRL(jurosVal)}
+                      </div>
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
-                        R$
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        aria-label={`Valor de ${MONTH_NAMES_PT[item.mes - 1]}`}
-                        value={draftVal}
-                        onChange={(e) =>
-                          setInlineDrafts((prev) => ({
-                            ...prev,
-                            [item.id]: maskCurrencyInput(e.target.value),
-                          }))
-                        }
-                        onBlur={() => handleInlineValueCommit(item)}
-                        className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-
                     <button
                       type="button"
                       onClick={() => openEditModal(item)}
-                      className="h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+                      className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
                     >
                       <Edit3 className="h-4 w-4" />
-                      <span>Editar</span>
+                      <span>Detalhes</span>
                     </button>
-                  </div>
 
-                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleTogglePaid(item)}
-                      className={`flex-1 h-11 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                      className={`flex-1 min-h-[44px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
                         item.status === 'pago'
                           ? 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                           : 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -921,7 +1234,7 @@ export function DasPage() {
                       ) : (
                         <>
                           <CheckCircle2 className="h-4 w-4" />
-                          <span>Marcar como Pago</span>
+                          <span>Liquidar</span>
                         </>
                       )}
                     </button>
@@ -936,7 +1249,7 @@ export function DasPage() {
                           )
                         }
                         aria-label="Baixar guia PDF"
-                        className="h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400"
+                        className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400"
                       >
                         <FileText className="h-4 w-4" />
                       </button>
@@ -952,7 +1265,7 @@ export function DasPage() {
                           )
                         }
                         aria-label="Baixar comprovante"
-                        className="h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400"
+                        className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400"
                       >
                         <Receipt className="h-4 w-4" />
                       </button>
@@ -962,7 +1275,7 @@ export function DasPage() {
               );
             })}
           </div>
-        </>
+        </section>
       )}
 
       {editingItem ? (
@@ -971,31 +1284,53 @@ export function DasPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="max-w-lg w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] p-6 space-y-5 max-h-[90vh] overflow-y-auto shadow-2xl">
+          <div className="max-w-lg w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24] p-5 sm:p-6 space-y-5 max-h-[90vh] overflow-y-auto shadow-2xl">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                   DAS — {MONTH_NAMES_PT[editingItem.mes - 1]}/{editingItem.ano}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Edite detalhes, código de pagamento e anexos privados
+                  Apuração PGMEI, valores, datas, Pix/código de barras e anexos privados
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingItem(null)}
                 aria-label="Fechar modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <form onSubmit={handleSaveModal} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <span>Período apurado</span>
+                  <input
+                    type="checkbox"
+                    checked={modalApurado}
+                    onChange={(e) => setModalApurado(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                  />
+                </label>
+
+                <label className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <span>Benefício INSS</span>
+                  <input
+                    type="checkbox"
+                    checked={modalBeneficioInss}
+                    onChange={(e) => setModalBeneficioInss(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Valor (R$)
+                    Principal (R$)
                   </label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
@@ -1004,23 +1339,82 @@ export function DasPage() {
                     <input
                       type="text"
                       inputMode="numeric"
-                      value={modalValor}
-                      onChange={(e) => setModalValor(maskCurrencyInput(e.target.value))}
-                      className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100"
+                      value={modalPrincipal}
+                      onChange={(e) => setModalPrincipal(maskCurrencyInput(e.target.value))}
+                      className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-base sm:text-sm tabular-nums text-slate-900 dark:text-slate-100"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Vencimento
+                    Multa (R$)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                      R$
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={modalMulta}
+                      onChange={(e) => setModalMulta(maskCurrencyInput(e.target.value))}
+                      className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-base sm:text-sm tabular-nums text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Juros (R$)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                      R$
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={modalJuros}
+                      onChange={(e) => setModalJuros(maskCurrencyInput(e.target.value))}
+                      className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-base sm:text-sm tabular-nums text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 flex items-center justify-between">
+                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  Total do DAS
+                </span>
+                <span className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {formatCurrencyBRL(modalTotalCalc)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Data de Vencimento
                   </label>
                   <input
                     type="date"
                     required
                     value={modalVencimento}
                     onChange={(e) => setModalVencimento(e.target.value)}
-                    className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-sm text-slate-900 dark:text-slate-100"
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Data de Acolhimento
+                  </label>
+                  <input
+                    type="date"
+                    value={modalDataAcolhimento}
+                    onChange={(e) => setModalDataAcolhimento(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-sm text-slate-900 dark:text-slate-100"
                   />
                 </div>
               </div>
@@ -1049,7 +1443,7 @@ export function DasPage() {
                   value={modalCodigo}
                   onChange={(e) => setModalCodigo(e.target.value)}
                   placeholder="Cole aqui a linha digitável ou código Pix..."
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-xs text-slate-900 dark:text-slate-100"
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] font-mono text-base sm:text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -1062,7 +1456,7 @@ export function DasPage() {
                   value={modalObs}
                   onChange={(e) => setModalObs(e.target.value)}
                   placeholder="Anotações sobre este pagamento..."
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-sm text-slate-900 dark:text-slate-100"
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-sm text-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -1094,7 +1488,7 @@ export function DasPage() {
                               `guia-das-${editingItem.competencia}.pdf`
                             )
                           }
-                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
                           Baixar
                         </button>
@@ -1102,13 +1496,13 @@ export function DasPage() {
                           type="button"
                           onClick={() => handleRemoveDoc(editingItem, 'guia')}
                           aria-label="Remover guia"
-                          className="h-8 w-8 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
+                          className="h-9 w-9 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </>
                     ) : null}
-                    <label className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer">
+                    <label className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer">
                       {uploadingKey === `${editingItem.id}-guia` ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -1154,7 +1548,7 @@ export function DasPage() {
                               `comprovante-das-${editingItem.competencia}.pdf`
                             )
                           }
-                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
                           Baixar
                         </button>
@@ -1162,13 +1556,13 @@ export function DasPage() {
                           type="button"
                           onClick={() => handleRemoveDoc(editingItem, 'comprovante')}
                           aria-label="Remover comprovante"
-                          className="h-8 w-8 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
+                          className="h-9 w-9 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </>
                     ) : null}
-                    <label className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer">
+                    <label className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer">
                       {uploadingKey === `${editingItem.id}-comprovante` ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -1194,14 +1588,14 @@ export function DasPage() {
                 <button
                   type="button"
                   onClick={() => setEditingItem(null)}
-                  className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300"
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={updatePaymentMutation.isPending}
-                  className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                  className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
                 >
                   {updatePaymentMutation.isPending ? 'Salvando...' : 'Salvar alterações'}
                 </button>

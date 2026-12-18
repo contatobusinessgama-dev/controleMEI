@@ -546,7 +546,7 @@ export function NfsePage() {
   }, [history, searchTerm, statusFilter]);
 
   const inputCls = (field?: string) =>
-    `w-full h-11 px-3.5 rounded-xl border text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+    `w-full h-11 px-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
       field && formErrors[field]
         ? 'border-rose-500 dark:border-rose-500'
         : 'border-slate-200 dark:border-slate-700/80'
@@ -883,7 +883,7 @@ export function NfsePage() {
                   value={descricaoServico}
                   onChange={(e) => setDescricaoServico(e.target.value)}
                   placeholder="Descreva detalhadamente o serviço prestado para constar na nota fiscal..."
-                  className={`w-full p-3.5 rounded-xl border text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+                  className={`w-full p-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
                     formErrors.descricao_servico
                       ? 'border-rose-500'
                       : 'border-slate-200 dark:border-slate-700/80'
@@ -903,7 +903,7 @@ export function NfsePage() {
                   value={observacoes}
                   onChange={(e) => setObservacoes(e.target.value)}
                   placeholder="Ex.: Pagamento via Pix, vencimento dia 15..."
-                  className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500"
+                  className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500"
                 />
               </div>
             </div>
@@ -1008,7 +1008,7 @@ export function NfsePage() {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar cliente, CPF/CNPJ ou protocolo..."
-                className="w-full sm:w-72 h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0B0F14] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                className="w-full sm:w-72 h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
             </div>
 
@@ -1119,7 +1119,7 @@ export function NfsePage() {
                           status: e.target.value as NfseStatus,
                         })
                       }
-                      className="h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-700 dark:text-slate-200"
+                      className="min-h-[40px] sm:h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F14] text-xs font-medium text-slate-700 dark:text-slate-200"
                     >
                       <option value="pendente">Pendente</option>
                       <option value="enviada">Enviada</option>
@@ -1130,7 +1130,7 @@ export function NfsePage() {
                     <button
                       type="button"
                       onClick={() => handleCopyText(item.formatted_message)}
-                      className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="min-h-[40px] sm:h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                     >
                       <Copy className="h-3.5 w-3.5" />
                       <span>Copiar dados</span>
@@ -1140,7 +1140,7 @@ export function NfsePage() {
                       href={resendUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="min-h-[40px] sm:h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                     >
                       <MessageSquare className="h-3.5 w-3.5" />
                       <span>Reenviar no Zap</span>

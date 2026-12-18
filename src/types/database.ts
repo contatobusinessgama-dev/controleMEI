@@ -1,5 +1,14 @@
 export type ThemeMode = 'dark' | 'light';
 
+export type UserRole = 'client' | 'admin';
+export type PlanStatus =
+  | 'active'
+  | 'pending_payment'
+  | 'awaiting_review'
+  | 'expired'
+  | 'blocked';
+export type ProofStatus = 'em_analise' | 'aprovado' | 'rejeitado';
+
 export type NfseStatus = 'pendente' | 'enviada' | 'emitida' | 'cancelada';
 export type DasStatus = 'pendente' | 'pago' | 'vencido';
 export type QuoteStatus = 'rascunho' | 'enviado' | 'aprovado' | 'recusado';
@@ -28,10 +37,62 @@ export interface BusinessProfile {
   default_das_amount: number | null;
   default_das_due_day: number;
   theme: ThemeMode;
+  role: UserRole;
+  plan_status: PlanStatus;
+  plan_expires_at: string | null;
+  monthly_nfse_limit: number;
+  admin_notes: string | null;
   updated_at: string;
 }
 
-export type BusinessProfileUpdate = Partial<Omit<BusinessProfile, 'user_id' | 'updated_at'>>;
+export type BusinessProfileUpdate = Partial<
+  Omit<
+    BusinessProfile,
+    'user_id' | 'updated_at' | 'role' | 'plan_status' | 'plan_expires_at' | 'monthly_nfse_limit' | 'admin_notes'
+  >
+>;
+
+export interface AppSettings {
+  id: string;
+  plan_name: string;
+  plan_price: number;
+  default_monthly_nfse_limit: number;
+  pix_key: string;
+  pix_key_type: string;
+  support_whatsapp: string;
+  support_email: string;
+  global_notice: string | null;
+  updated_at: string;
+}
+
+export interface PaymentProof {
+  id: string;
+  user_id: string;
+  user_email: string;
+  company_name: string;
+  payer_name: string | null;
+  amount: number;
+  file_path: string | null;
+  file_name: string;
+  mime_type: string;
+  status: ProofStatus;
+  rejection_reason: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  admin_id: string;
+  admin_email: string;
+  action: string;
+  target_user_id: string | null;
+  target_email: string | null;
+  details: string;
+  created_at: string;
+}
 
 export interface NfseRequest {
   id: string;
@@ -67,6 +128,12 @@ export interface DasPayment {
   competencia: string;
   vencimento: string; // YYYY-MM-DD
   valor: number;
+  principal?: number | null;
+  multa?: number | null;
+  juros?: number | null;
+  apurado?: boolean | null;
+  beneficio_inss?: boolean | null;
+  data_acolhimento?: string | null; // YYYY-MM-DD
   status: DasStatus;
   codigo_barras_ou_pix: string | null;
   guia_path: string | null;

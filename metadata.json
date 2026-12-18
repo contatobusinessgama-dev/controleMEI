@@ -1,6 +1,6 @@
 {
   "name": "Gestor MEI",
   "description": "Gestão simplificada para MEI: emissão de NFS-e, controle mensal de DAS, orçamentos inteligentes em PDF e perfil sincronizado.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

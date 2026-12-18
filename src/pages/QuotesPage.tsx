@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -147,8 +147,30 @@ export function QuotesPage() {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const SpeechCtor = useMemo(() => getSpeechRecognitionConstructor(), []);
+  const supportsMediaRecorder = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof MediaRecorder !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia),
+    []
+  );
+  const canDictate = supportsMediaRecorder || Boolean(SpeechCtor);
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'todos' | QuoteStatus>('todos');
@@ -252,11 +274,13 @@ export function QuotesPage() {
     setFormErrors({});
   };
 
-  const toggleVoiceDictation = () => {
-    if (!SpeechCtor) return;
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
+  const startSpeechFallback = () => {
+    if (!SpeechCtor) {
+      showToast({
+        title: 'Captura de áudio indisponível',
+        description: 'Seu navegador não suporta gravação ou reconhecimento de voz.',
+        variant: 'warning',
+      });
       return;
     }
 
@@ -291,6 +315,133 @@ export function QuotesPage() {
     recognitionRef.current = recognition;
     setIsListening(true);
     recognition.start();
+  };
+
+  const toggleVoiceDictation = async () => {
+    if (isTranscribing) return;
+
+    if (isListening) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      } else {
+        recognitionRef.current?.stop();
+        setIsListening(false);
+      }
+      return;
+    }
+
+    if (!supportsMediaRecorder) {
+      startSpeechFallback();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime = candidates.find((m) => MediaRecorder.isTypeSupported(m));
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        setIsListening(false);
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        mediaRecorderRef.current = null;
+
+        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        audioChunksRef.current = [];
+
+        if (blob.size < 256) {
+          showToast({
+            title: 'Áudio muito curto',
+            description: 'Segure ou fale por alguns segundos antes de parar.',
+            variant: 'warning',
+          });
+          return;
+        }
+
+        setIsTranscribing(true);
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(String(reader.result ?? ''));
+            reader.onerror = () => reject(new Error('Falha ao ler áudio gravado.'));
+            reader.readAsDataURL(blob);
+          });
+          const audioBase64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+
+          const resp = await fetch('/api/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioBase64, mimeType }),
+          });
+          const payload = (await resp.json().catch(() => ({}))) as {
+            text?: string;
+            error?: string;
+          };
+          if (!resp.ok) {
+            throw new Error(payload.error || 'Falha ao transcrever o áudio.');
+          }
+
+          const clean = (payload.text ?? '').trim();
+          if (clean) {
+            setDescricao((prev) => (prev.trim() ? `${prev.trim()}\n${clean}` : clean));
+            showToast({
+              title: 'Áudio transcrito com sucesso',
+              variant: 'success',
+            });
+          } else {
+            showToast({
+              title: 'Nenhuma fala reconhecida no áudio',
+              variant: 'info',
+            });
+          }
+        } catch (err) {
+          showToast({
+            title: 'Não foi possível capturar áudio',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Verifique a permissão de microfone e tente novamente.',
+            variant: 'warning',
+          });
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsListening(true);
+    } catch {
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+      if (SpeechCtor) {
+        startSpeechFallback();
+      } else {
+        showToast({
+          title: 'Não foi possível acessar o microfone',
+          description: 'Permita o acesso ao microfone nas configurações do navegador ou celular.',
+          variant: 'warning',
+        });
+      }
+    }
   };
 
   const saveMutation = useMutation({
@@ -578,7 +729,7 @@ export function QuotesPage() {
   }, [quotes, searchTerm, statusFilter]);
 
   const inputCls = (field?: string) =>
-    `w-full h-11 px-3.5 rounded-xl border text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+    `w-full h-11 px-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
       field && formErrors[field]
         ? 'border-rose-500'
         : 'border-slate-200 dark:border-slate-700/80'
@@ -733,20 +884,26 @@ export function QuotesPage() {
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                 2. Informações do Orçamento
               </h2>
-              {SpeechCtor ? (
+              {canDictate ? (
                 <button
                   type="button"
                   onClick={toggleVoiceDictation}
-                  className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                  disabled={isTranscribing}
+                  className={`min-h-[40px] sm:h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
                     isListening
                       ? 'bg-rose-500/15 text-rose-500 border border-rose-500/30'
                       : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {isListening ? (
+                  {isTranscribing ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Transcrevendo...</span>
+                    </>
+                  ) : isListening ? (
                     <>
                       <MicOff className="h-3.5 w-3.5" />
-                      <span>Parar ditado</span>
+                      <span>Parar e transcrever</span>
                     </>
                   ) : (
                     <>
@@ -760,14 +917,14 @@ export function QuotesPage() {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Descrição completa (texto livre, listas e detalhes) *
+                Descrição do serviço / proposta *
               </label>
               <textarea
                 rows={7}
                 value={descricao}
                 onChange={(e) => setDescricao(e.target.value)}
-                placeholder="Descreva ou cole todos os serviços, materiais, etapas e observações do orçamento..."
-                className={`w-full p-3.5 rounded-xl border text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
+                placeholder="Descreva o serviço ou proposta deste orçamento..."
+                className={`w-full p-3.5 rounded-xl border text-base sm:text-sm bg-slate-50 dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 ${
                   formErrors.descricao
                     ? 'border-rose-500'
                     : 'border-slate-200 dark:border-slate-700/80'
@@ -906,7 +1063,7 @@ export function QuotesPage() {
               <button
                 type="button"
                 onClick={handleSendWhatsapp}
-                className="h-10 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[44px] sm:h-10 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
                 <span>Enviar no WhatsApp</span>
@@ -915,7 +1072,7 @@ export function QuotesPage() {
               <button
                 type="button"
                 onClick={handleCopyText}
-                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[44px] sm:h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Copy className="h-3.5 w-3.5" />
                 <span>Copiar texto</span>
@@ -924,7 +1081,7 @@ export function QuotesPage() {
               <button
                 type="button"
                 onClick={() => handleUseInNfse()}
-                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="min-h-[44px] sm:h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
               >
                 <ArrowRightCircle className="h-3.5 w-3.5 text-emerald-500" />
                 <span>Usar na NFS-e</span>
@@ -1068,7 +1225,7 @@ export function QuotesPage() {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar cliente, número ou descrição..."
-                className="w-full sm:w-72 h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0B0F14] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                className="w-full sm:w-72 h-11 sm:h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#0B0F14] text-base sm:text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
               />
             </div>
 

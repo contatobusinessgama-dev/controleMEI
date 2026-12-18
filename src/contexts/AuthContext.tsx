@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
@@ -13,6 +14,10 @@ interface AuthContextValue {
   authReady: boolean;
   loading: boolean;
   signInWithGoogle: () => Promise<{ error: string | null }>;
+  signInWithPassword: (
+    email: string,
+    password: string
+  ) => Promise<{ user: User | null; error: string | null }>;
   signOut: () => Promise<void>;
 }
 
@@ -63,6 +68,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const signInWithPassword = async (email: string, password: string) => {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      return { user: cred.user, error: null };
+    } catch (error) {
+      return { user: null, error: translateFirebaseAuthError(error) };
+    }
+  };
+
   const signOut = async () => {
     await firebaseSignOut(auth);
     queryClient.clear();
@@ -75,6 +89,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         loading: !authReady,
         signInWithGoogle,
+        signInWithPassword,
         signOut,
       }}
     >
