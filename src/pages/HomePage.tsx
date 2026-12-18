@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
@@ -12,10 +12,15 @@ import {
   CheckCircle2,
   Clock,
   ShieldCheck,
+  Bell,
+  BellOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType, timestampToIso } from '../lib/firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext';
+import { useToast } from '../components/Toast';
 import type { DasPayment, DasStatus, NfseRequest, Quote } from '../types/database';
 import {
   MONTH_NAMES_PT,
@@ -27,14 +32,50 @@ import {
 } from '../utils/br';
 
 const MEI_ANNUAL_LIMIT = 81000;
+const DUE_SOON_DAYS = 7;
+const UPCOMING_WINDOW_DAYS = 35;
+const BROWSER_ALERT_PREF_KEY = 'gestor_mei_das_browser_alerts';
+
+function diffDaysFromToday(dateIso: string, todayIso: string): number {
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const [dy, dm, dd] = dateIso.split('-').map(Number);
+  if (!ty || !tm || !td || !dy || !dm || !dd) return 999;
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const dueUtc = Date.UTC(dy, dm - 1, dd);
+  return Math.round((dueUtc - todayUtc) / 86400000);
+}
+
+function formatDueCountdown(daysLeft: number): string {
+  if (daysLeft < 0) {
+    const abs = Math.abs(daysLeft);
+    return abs === 1 ? 'Venceu ontem' : `Vencido há ${abs} dias`;
+  }
+  if (daysLeft === 0) return 'Vence hoje';
+  if (daysLeft === 1) return 'Vence amanhã';
+  return `Vence em ${daysLeft} dias`;
+}
 
 export function HomePage() {
   const { user, authReady } = useAuth();
   const { profile, appSettings, isAdmin } = useBusinessProfile();
+  const { showToast } = useToast();
 
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
   const todayIso = getTodayISO();
+
+  const supportsBrowserNotify =
+    typeof window !== 'undefined' && 'Notification' in window;
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    try {
+      const saved = localStorage.getItem(BROWSER_ALERT_PREF_KEY);
+      return saved === 'on' && Notification.permission === 'granted';
+    } catch {
+      return false;
+    }
+  });
+  const [copiedDasId, setCopiedDasId] = useState<string | null>(null);
 
   const { data: nfseList = [], isLoading: nfseLoading } = useQuery<NfseRequest[], Error>({
     queryKey: ['nfseRequests', user?.uid],
@@ -227,15 +268,184 @@ export function HomePage() {
     };
   }, [nfseList, dasPayments, quotes, currentYear, currentMonth, todayIso]);
 
+  const dasReminders = useMemo(() => {
+    const pending = dasPayments
+      .filter((d) => d.status !== 'pago' && d.apurado !== false)
+      .map((item) => ({
+        item,
+        daysLeft: diffDaysFromToday(item.vencimento, todayIso),
+      }))
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+
+    const overdue = pending.filter((p) => p.daysLeft < 0);
+    const dueToday = pending.filter((p) => p.daysLeft === 0);
+    const dueSoon = pending.filter(
+      (p) => p.daysLeft > 0 && p.daysLeft <= DUE_SOON_DAYS
+    );
+    const upcoming = pending.filter(
+      (p) => p.daysLeft > DUE_SOON_DAYS && p.daysLeft <= UPCOMING_WINDOW_DAYS
+    );
+
+    const urgent = [...overdue, ...dueToday, ...dueSoon];
+    const nextDue = pending.find((p) => p.daysLeft >= 0) ?? null;
+
+    return {
+      overdue,
+      dueToday,
+      dueSoon,
+      upcoming,
+      urgent,
+      nextDue,
+    };
+  }, [dasPayments, todayIso]);
+
   const currentDasLabel = useMemo(() => {
     const item = metrics.currentMonthDas;
     if (!item) return 'Não gerado';
     if (item.status === 'pago') return 'Liquidado';
+    if (item.apurado === false) return 'Não Apurado';
     if (item.vencimento < todayIso) return 'Vencido';
     return 'A Vencer';
   }, [metrics.currentMonthDas, todayIso]);
 
   const isLoading = nfseLoading || dasLoading || quotesLoading;
+
+  useEffect(() => {
+    if (dasLoading || !user) return;
+    if (dasReminders.urgent.length === 0) return;
+
+    const sessionKey = `gestor_mei_das_toast_${user.uid}_${todayIso}`;
+    try {
+      if (sessionStorage.getItem(sessionKey)) return;
+      sessionStorage.setItem(sessionKey, '1');
+    } catch {
+      // continue if sessionStorage is unavailable
+    }
+
+    const overdueCount = dasReminders.overdue.length;
+    const dueTodayCount = dasReminders.dueToday.length;
+    const dueSoonCount = dasReminders.dueSoon.length;
+    const firstUrgent = dasReminders.urgent[0];
+
+    if (overdueCount > 0) {
+      showToast({
+        title: `${overdueCount} guia(s) DAS vencida(s)`,
+        description: `Regularize ${MONTH_NAMES_PT[firstUrgent.item.mes - 1]}/${firstUrgent.item.ano} (${formatCurrencyBRL(firstUrgent.item.valor)}) no módulo DAS.`,
+        variant: 'warning',
+      });
+    } else if (dueTodayCount > 0) {
+      showToast({
+        title: 'Guia DAS vence hoje',
+        description: `${MONTH_NAMES_PT[firstUrgent.item.mes - 1]}/${firstUrgent.item.ano} · ${formatCurrencyBRL(firstUrgent.item.valor)}.`,
+        variant: 'warning',
+      });
+    } else if (dueSoonCount > 0) {
+      showToast({
+        title: `Lembrete DAS: ${formatDueCountdown(firstUrgent.daysLeft)}`,
+        description: `${MONTH_NAMES_PT[firstUrgent.item.mes - 1]}/${firstUrgent.item.ano} · ${formatDateBR(firstUrgent.item.vencimento)} (${formatCurrencyBRL(firstUrgent.item.valor)}).`,
+        variant: 'info',
+      });
+    }
+  }, [dasLoading, user, dasReminders, todayIso, showToast]);
+
+  useEffect(() => {
+    if (!supportsBrowserNotify || !alertsEnabled || dasLoading || !user) return;
+    if (Notification.permission !== 'granted') return;
+
+    const candidates = [
+      ...dasReminders.overdue,
+      ...dasReminders.dueToday,
+      ...dasReminders.dueSoon.filter((p) => p.daysLeft <= 5),
+    ];
+    if (candidates.length === 0) return;
+
+    const notifyKey = `gestor_mei_das_notify_${user.uid}_${todayIso}`;
+    try {
+      if (localStorage.getItem(notifyKey)) return;
+      localStorage.setItem(notifyKey, '1');
+    } catch {
+      return;
+    }
+
+    const first = candidates[0];
+    const body =
+      candidates.length === 1
+        ? `${MONTH_NAMES_PT[first.item.mes - 1]}/${first.item.ano}: ${formatDueCountdown(first.daysLeft)} (${formatCurrencyBRL(first.item.valor)}).`
+        : `${candidates.length} guias DAS exigem atenção. Mais urgente: ${MONTH_NAMES_PT[first.item.mes - 1]}/${first.item.ano} (${formatDueCountdown(first.daysLeft)}).`;
+
+    try {
+      new Notification('Gestor MEI · Lembrete DAS', { body });
+    } catch {
+      // ignore Notification constructor errors in restricted webviews
+    }
+  }, [supportsBrowserNotify, alertsEnabled, dasLoading, user, dasReminders, todayIso]);
+
+  const handleToggleBrowserAlerts = async () => {
+    if (!supportsBrowserNotify) {
+      showToast({
+        title: 'Alertas no navegador indisponíveis',
+        description: 'Os lembretes visuais continuam ativos aqui na página inicial.',
+        variant: 'info',
+      });
+      return;
+    }
+
+    if (alertsEnabled) {
+      setAlertsEnabled(false);
+      try {
+        localStorage.setItem(BROWSER_ALERT_PREF_KEY, 'off');
+      } catch {
+        // ignore
+      }
+      showToast({ title: 'Alertas no navegador desativados', variant: 'info' });
+      return;
+    }
+
+    try {
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+
+      if (permission === 'granted') {
+        setAlertsEnabled(true);
+        try {
+          localStorage.setItem(BROWSER_ALERT_PREF_KEY, 'on');
+        } catch {
+          // ignore
+        }
+        showToast({
+          title: 'Alertas automáticos ativados',
+          description: 'Você será avisado quando uma guia DAS estiver vencendo.',
+          variant: 'success',
+        });
+      } else {
+        showToast({
+          title: 'Permissão negada no navegador',
+          description: 'Ative as notificações nas configurações do navegador se desejar.',
+          variant: 'warning',
+        });
+      }
+    } catch {
+      showToast({
+        title: 'Não foi possível ativar notificações',
+        description: 'Os lembretes visuais permanecem ativos nesta tela.',
+        variant: 'warning',
+      });
+    }
+  };
+
+  const handleCopyDasCode = async (item: DasPayment) => {
+    if (!item.codigo_barras_ou_pix) return;
+    try {
+      await navigator.clipboard.writeText(item.codigo_barras_ou_pix);
+      setCopiedDasId(item.id);
+      setTimeout(() => setCopiedDasId((prev) => (prev === item.id ? null : prev)), 2000);
+      showToast({ title: 'Código de barras / Pix copiado', variant: 'success' });
+    } catch {
+      showToast({ title: 'Não foi possível copiar o código', variant: 'warning' });
+    }
+  };
 
   return (
     <div className="space-y-6 sm:space-y-8">
@@ -311,22 +521,169 @@ export function HomePage() {
         ) : null}
       </section>
 
-      {metrics.dasOverdueCount > 0 ? (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-rose-500 shrink-0" />
-            <p className="text-xs sm:text-sm text-rose-700 dark:text-rose-200">
-              Você possui <strong className="font-semibold">{metrics.dasOverdueCount}</strong> guia(s) DAS vencida(s) em {currentYear}.
-            </p>
+      {/* Lembretes & Notificações de Vencimento DAS */}
+      {!dasLoading ? (
+        <section
+          aria-label="Lembretes de vencimento das guias DAS"
+          className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 ${
+            dasReminders.overdue.length > 0
+              ? 'border-rose-500/35 bg-rose-500/10'
+              : dasReminders.dueToday.length > 0 || dasReminders.dueSoon.length > 0
+              ? 'border-amber-500/35 bg-amber-500/10'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131B24]'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              {dasReminders.overdue.length > 0 ? (
+                <AlertTriangle className="h-5 w-5 text-rose-500 shrink-0 mt-0.5 sm:mt-0" />
+              ) : dasReminders.dueToday.length > 0 || dasReminders.dueSoon.length > 0 ? (
+                <Clock className="h-5 w-5 text-amber-500 shrink-0 mt-0.5 sm:mt-0" />
+              ) : (
+                <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5 sm:mt-0" />
+              )}
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  {dasPayments.length === 0
+                    ? `Guias DAS de ${currentYear} ainda não geradas`
+                    : dasReminders.overdue.length > 0
+                    ? `${dasReminders.overdue.length} guia(s) DAS vencida(s) em ${currentYear}`
+                    : dasReminders.dueToday.length > 0
+                    ? 'Atenção: você tem guia DAS vencendo hoje'
+                    : dasReminders.dueSoon.length > 0
+                    ? `${dasReminders.dueSoon.length} guia(s) DAS próxima(s) do vencimento`
+                    : 'Guias DAS em dia'}
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  {dasPayments.length === 0
+                    ? 'Gere os 12 períodos no módulo DAS para receber lembretes automáticos de vencimento.'
+                    : dasReminders.urgent.length > 0
+                    ? 'Pague até a data de vencimento para evitar multa e juros.'
+                    : dasReminders.nextDue
+                    ? `Próximo vencimento: ${MONTH_NAMES_PT[dasReminders.nextDue.item.mes - 1]}/${dasReminders.nextDue.item.ano} em ${formatDateBR(dasReminders.nextDue.item.vencimento)} (${formatDueCountdown(dasReminders.nextDue.daysLeft)}).`
+                    : `Nenhum vencimento pendente nos próximos ${UPCOMING_WINDOW_DAYS} dias.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {supportsBrowserNotify ? (
+                <button
+                  type="button"
+                  onClick={handleToggleBrowserAlerts}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    alertsEnabled
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-[#0B0F14] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {alertsEnabled ? (
+                    <>
+                      <Bell className="h-3.5 w-3.5" />
+                      <span>Alertas ativos</span>
+                    </>
+                  ) : (
+                    <>
+                      <BellOff className="h-3.5 w-3.5" />
+                      <span>Ativar alertas</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
+              <Link
+                to="/das"
+                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  dasReminders.overdue.length > 0
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : dasReminders.dueToday.length > 0 || dasReminders.dueSoon.length > 0
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                    : 'border border-slate-300/80 dark:border-slate-700 bg-white/80 dark:bg-[#0B0F14] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>
+                  {dasPayments.length === 0
+                    ? 'Gerar no DAS'
+                    : dasReminders.overdue.length > 0
+                    ? 'Regularizar'
+                    : 'Abrir DAS'}
+                </span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           </div>
-          <Link
-            to="/das"
-            className="text-xs font-semibold text-rose-700 dark:text-rose-200 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <span>Regularizar no DAS</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
+
+          {dasReminders.urgent.length > 0 || dasReminders.upcoming.length > 0 ? (
+            <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-[#0B0F14]/90 overflow-hidden">
+              {[...dasReminders.urgent, ...dasReminders.upcoming.slice(0, 2)]
+                .slice(0, 4)
+                .map(({ item, daysLeft }) => {
+                  const isOverdue = daysLeft < 0;
+                  const isToday = daysLeft === 0;
+                  const isSoon = daysLeft > 0 && daysLeft <= DUE_SOON_DAYS;
+                  const copied = copiedDasId === item.id;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                        <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          {MONTH_NAMES_PT[item.mes - 1]}/{item.ano}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-400">
+                          ·
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          Venc. {formatDateBR(item.vencimento)}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-400">
+                          ·
+                        </span>
+                        <span
+                          className={`font-semibold whitespace-nowrap ${
+                            isOverdue
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : isToday || isSoon
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-sky-700 dark:text-sky-400'
+                          }`}
+                        >
+                          {formatDueCountdown(daysLeft)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                          {formatCurrencyBRL(item.valor)}
+                        </span>
+                        {item.codigo_barras_ou_pix ? (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyDasCode(item)}
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {copied ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-500" />
+                                <span>Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copiar Pix/Código</span>
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       {/* KPI Cards */}

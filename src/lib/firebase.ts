@@ -7,11 +7,53 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  appId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  measurementId?: string;
+}
+
+const configModules = import.meta.glob<FirebaseAppletConfig>(
+  '../../firebase-applet-config.json',
+  { eager: true, import: 'default' }
+);
+const localConfig: FirebaseAppletConfig =
+  configModules['../../firebase-applet-config.json'] ?? {};
+
+const firebaseConfig: FirebaseAppletConfig = {
+  apiKey: localConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: localConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: localConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket:
+    localConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId:
+    localConfig.messagingSenderId ||
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: localConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId:
+    localConfig.measurementId || import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
+};
+
+const databaseId =
+  localConfig.firestoreDatabaseId ||
+  import.meta.env.VITE_FIREBASE_DATABASE_ID ||
+  undefined;
+
+if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+  console.warn(
+    'Configuração do Firebase ausente. Defina as variáveis VITE_FIREBASE_* no ambiente ou inclua firebase-applet-config.json.'
+  );
+}
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
@@ -88,6 +130,7 @@ export function timestampToIso(value: unknown): string {
 }
 
 async function testConnection() {
+  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {

@@ -224,7 +224,7 @@ export function AppShell() {
       </header>
 
       {/* Main Content */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0 pb-20 lg:pb-0">
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0 pb-24 lg:pb-0">
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 lg:py-8 space-y-5">
           {isSubPage ? (
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800/80">
