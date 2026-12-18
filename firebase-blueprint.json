@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Perfil empresarial e preferências globais do MEI.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "app_title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nome_fantasia": { "type": "string", "maxLength": 160 },
+        "razao_social": { "type": "string", "maxLength": 160 },
+        "cnpj": { "type": "string", "maxLength": 20 },
+        "inscricao_municipal": { "type": "string", "maxLength": 40 },
+        "telefone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "cep": { "type": "string", "maxLength": 12 },
+        "rua": { "type": "string", "maxLength": 160 },
+        "numero": { "type": "string", "maxLength": 30 },
+        "complemento": { "type": "string", "maxLength": 100 },
+        "bairro": { "type": "string", "maxLength": 100 },
+        "cidade": { "type": "string", "maxLength": 100 },
+        "uf": { "type": "string", "maxLength": 2 },
+        "logo_path": { "type": "string", "maxLength": 300 },
+        "logo_url": { "type": "string", "maxLength": 250000 },
+        "nfse_whatsapp_target": { "type": "string", "maxLength": 20 },
+        "nfse_message_template": { "type": "string", "maxLength": 4000 },
+        "whatsapp_webhook_url": { "type": "string", "maxLength": 500 },
+        "default_das_amount": { "type": "number" },
+        "default_das_due_day": { "type": "number" },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "app_title", "nfse_whatsapp_target", "nfse_message_template", "default_das_due_day", "theme", "updated_at"]
+    },
+    "NfseRequest": {
+      "title": "NfseRequest",
+      "description": "Solicitação de emissão de NFS-e registrada pelo MEI.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "protocol": { "type": "string", "minLength": 5, "maxLength": 30 },
+        "status": { "type": "string", "enum": ["pendente", "enviada", "emitida", "cancelada"] },
+        "cliente_nome": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "documento": { "type": "string", "minLength": 11, "maxLength": 20 },
+        "inscricao_estadual": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "cep": { "type": "string", "maxLength": 12 },
+        "rua": { "type": "string", "maxLength": 160 },
+        "numero": { "type": "string", "maxLength": 30 },
+        "complemento": { "type": "string", "maxLength": 100 },
+        "bairro": { "type": "string", "maxLength": 100 },
+        "cidade": { "type": "string", "maxLength": 100 },
+        "uf": { "type": "string", "maxLength": 2 },
+        "competencia": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "valor": { "type": "number" },
+        "descricao_servico": { "type": "string", "maxLength": 4000 },
+        "observacoes": { "type": "string", "maxLength": 1000 },
+        "formatted_message": { "type": "string", "maxLength": 6000 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "protocol", "status", "cliente_nome", "documento", "email", "cep", "rua", "numero", "bairro", "cidade", "uf", "competencia", "valor", "descricao_servico", "formatted_message", "created_at", "updated_at"]
+    },
+    "DasPayment": {
+      "title": "DasPayment",
+      "description": "Guia mensal do DAS-MEI.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "ano": { "type": "number" },
+        "mes": { "type": "number" },
+        "competencia": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+        "vencimento": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "valor": { "type": "number" },
+        "status": { "type": "string", "enum": ["pendente", "pago", "vencido"] },
+        "codigo_barras_ou_pix": { "type": "string", "maxLength": 500 },
+        "guia_path": { "type": "string", "maxLength": 300 },
+        "comprovante_path": { "type": "string", "maxLength": 300 },
+        "observacoes": { "type": "string", "maxLength": 1000 },
+        "pago_em": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "ano", "mes", "competencia", "vencimento", "valor", "status", "updated_at"]
+    },
+    "Quote": {
+      "title": "Quote",
+      "description": "Orçamento inteligente criado pelo MEI.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "numero": { "type": "string", "minLength": 5, "maxLength": 30 },
+        "status": { "type": "string", "enum": ["rascunho", "enviado", "aprovado", "recusado"] },
+        "cliente_nome": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "cliente_documento": { "type": "string", "maxLength": 20 },
+        "cliente_telefone": { "type": "string", "maxLength": 30 },
+        "cliente_email": { "type": "string", "maxLength": 160 },
+        "cliente_endereco": { "type": "string", "maxLength": 240 },
+        "descricao": { "type": "string", "maxLength": 8000 },
+        "valor_total": { "type": "number" },
+        "desconto": { "type": "number" },
+        "validade_dias": { "type": "number" },
+        "condicoes_pagamento": { "type": "string", "maxLength": 400 },
+        "prazo_execucao": { "type": "string", "maxLength": 200 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "numero", "status", "cliente_nome", "descricao", "valor_total", "desconto", "validade_dias", "created_at", "updated_at"]
+    },
+    "DasFile": {
+      "title": "DasFile",
+      "description": "Arquivo privado de guia ou comprovante DAS.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128 },
+        "file_name": { "type": "string", "maxLength": 200 },
+        "mime_type": { "type": "string", "maxLength": 80 },
+        "data_url": { "type": "string", "maxLength": 950000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "file_name", "mime_type", "data_url", "created_at"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Configurações globais e identidade do MEI."
+    },
+    "/users/{userId}/nfse_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/NfseRequest" },
+      "description": "Histórico de solicitações de NFS-e do usuário."
+    },
+    "/users/{userId}/das_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/DasPayment" },
+      "description": "Controle mensal das guias DAS por ano/mês."
+    },
+    "/users/{userId}/quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/Quote" },
+      "description": "Orçamentos emitidos pelo usuário."
+    },
+    "/users/{userId}/das_files/{fileId}": {
+      "schema": { "$ref": "#/entities/DasFile" },
+      "description": "Anexos privados de guias e comprovantes DAS."
+    }
+  }
+}

@@ -1,0 +1,429 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function reqStr(data, key, minLen, maxLen) {
+      return (key in data) && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
+    }
+
+    function optNonNegNum(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= 0);
+    }
+
+    // 3. Validation Blueprints
+    function isValidBusinessProfile(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'app_title',
+          'nfse_whatsapp_target',
+          'nfse_message_template',
+          'default_das_due_day',
+          'theme',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'app_title',
+          'nome_fantasia',
+          'razao_social',
+          'cnpj',
+          'inscricao_municipal',
+          'telefone',
+          'email',
+          'cep',
+          'rua',
+          'numero',
+          'complemento',
+          'bairro',
+          'cidade',
+          'uf',
+          'logo_path',
+          'logo_url',
+          'nfse_whatsapp_target',
+          'nfse_message_template',
+          'whatsapp_webhook_url',
+          'default_das_amount',
+          'default_das_due_day',
+          'theme',
+          'updated_at'
+        ])
+        && data.user_id == request.auth.uid
+        && reqStr(data, 'app_title', 1, 120)
+        && optStr(data, 'nome_fantasia', 160)
+        && optStr(data, 'razao_social', 160)
+        && optStr(data, 'cnpj', 20)
+        && optStr(data, 'inscricao_municipal', 40)
+        && optStr(data, 'telefone', 30)
+        && optStr(data, 'email', 160)
+        && optStr(data, 'cep', 12)
+        && optStr(data, 'rua', 160)
+        && optStr(data, 'numero', 30)
+        && optStr(data, 'complemento', 100)
+        && optStr(data, 'bairro', 100)
+        && optStr(data, 'cidade', 100)
+        && optStr(data, 'uf', 2)
+        && optStr(data, 'logo_path', 300)
+        && optStr(data, 'logo_url', 250000)
+        && reqStr(data, 'nfse_whatsapp_target', 8, 20)
+        && reqStr(data, 'nfse_message_template', 10, 4000)
+        && optStr(data, 'whatsapp_webhook_url', 500)
+        && optNonNegNum(data, 'default_das_amount')
+        && data.default_das_due_day is number
+        && data.default_das_due_day >= 1
+        && data.default_das_due_day <= 28
+        && data.theme in ['dark', 'light']
+        && data.updated_at is timestamp;
+    }
+
+    function isValidNfseRequest(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'protocol',
+          'status',
+          'cliente_nome',
+          'documento',
+          'email',
+          'cep',
+          'rua',
+          'numero',
+          'bairro',
+          'cidade',
+          'uf',
+          'competencia',
+          'valor',
+          'descricao_servico',
+          'formatted_message',
+          'created_at',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'protocol',
+          'status',
+          'cliente_nome',
+          'documento',
+          'inscricao_estadual',
+          'email',
+          'whatsapp',
+          'cep',
+          'rua',
+          'numero',
+          'complemento',
+          'bairro',
+          'cidade',
+          'uf',
+          'competencia',
+          'valor',
+          'descricao_servico',
+          'observacoes',
+          'formatted_message',
+          'created_at',
+          'updated_at'
+        ])
+        && data.user_id == request.auth.uid
+        && reqStr(data, 'protocol', 5, 30)
+        && data.status in ['pendente', 'enviada', 'emitida', 'cancelada']
+        && reqStr(data, 'cliente_nome', 2, 160)
+        && reqStr(data, 'documento', 11, 20)
+        && optStr(data, 'inscricao_estadual', 40)
+        && reqStr(data, 'email', 3, 160)
+        && optStr(data, 'whatsapp', 30)
+        && reqStr(data, 'cep', 8, 12)
+        && reqStr(data, 'rua', 2, 160)
+        && reqStr(data, 'numero', 1, 30)
+        && optStr(data, 'complemento', 100)
+        && reqStr(data, 'bairro', 2, 100)
+        && reqStr(data, 'cidade', 2, 100)
+        && reqStr(data, 'uf', 2, 2)
+        && reqStr(data, 'competencia', 7, 7)
+        && data.competencia.matches('^\\d{4}-\\d{2}$')
+        && data.valor is number
+        && data.valor > 0
+        && reqStr(data, 'descricao_servico', 5, 4000)
+        && optStr(data, 'observacoes', 1000)
+        && reqStr(data, 'formatted_message', 10, 6000)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidDasPayment(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'ano',
+          'mes',
+          'competencia',
+          'vencimento',
+          'valor',
+          'status',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'ano',
+          'mes',
+          'competencia',
+          'vencimento',
+          'valor',
+          'status',
+          'codigo_barras_ou_pix',
+          'guia_path',
+          'comprovante_path',
+          'observacoes',
+          'pago_em',
+          'updated_at'
+        ])
+        && data.user_id == request.auth.uid
+        && data.ano is number
+        && data.ano >= 2000
+        && data.ano <= 2100
+        && data.mes is number
+        && data.mes >= 1
+        && data.mes <= 12
+        && reqStr(data, 'competencia', 7, 7)
+        && data.competencia.matches('^\\d{4}-\\d{2}$')
+        && reqStr(data, 'vencimento', 10, 10)
+        && data.vencimento.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.valor is number
+        && data.valor >= 0
+        && data.status in ['pendente', 'pago', 'vencido']
+        && optStr(data, 'codigo_barras_ou_pix', 500)
+        && optStr(data, 'guia_path', 300)
+        && optStr(data, 'comprovante_path', 300)
+        && optStr(data, 'observacoes', 1000)
+        && optStr(data, 'pago_em', 40)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidQuote(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'numero',
+          'status',
+          'cliente_nome',
+          'descricao',
+          'valor_total',
+          'desconto',
+          'validade_dias',
+          'created_at',
+          'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'numero',
+          'status',
+          'cliente_nome',
+          'cliente_documento',
+          'cliente_telefone',
+          'cliente_email',
+          'cliente_endereco',
+          'descricao',
+          'valor_total',
+          'desconto',
+          'validade_dias',
+          'condicoes_pagamento',
+          'prazo_execucao',
+          'created_at',
+          'updated_at'
+        ])
+        && data.user_id == request.auth.uid
+        && reqStr(data, 'numero', 5, 30)
+        && data.status in ['rascunho', 'enviado', 'aprovado', 'recusado']
+        && reqStr(data, 'cliente_nome', 2, 160)
+        && optStr(data, 'cliente_documento', 20)
+        && optStr(data, 'cliente_telefone', 30)
+        && optStr(data, 'cliente_email', 160)
+        && optStr(data, 'cliente_endereco', 240)
+        && reqStr(data, 'descricao', 5, 8000)
+        && data.valor_total is number
+        && data.valor_total >= 0
+        && data.desconto is number
+        && data.desconto >= 0
+        && data.validade_dias is number
+        && data.validade_dias >= 1
+        && data.validade_dias <= 365
+        && optStr(data, 'condicoes_pagamento', 400)
+        && optStr(data, 'prazo_execucao', 200)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidDasFile(data) {
+      return data.keys().hasAll(['user_id', 'file_name', 'mime_type', 'data_url', 'created_at'])
+        && data.keys().hasOnly(['user_id', 'file_name', 'mime_type', 'data_url', 'created_at'])
+        && data.user_id == request.auth.uid
+        && reqStr(data, 'file_name', 1, 200)
+        && reqStr(data, 'mime_type', 3, 80)
+        && reqStr(data, 'data_url', 10, 950000)
+        && data.created_at is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /users/{userId}/profile/{profileId} {
+      allow get: if isOwner(userId) && isValidId(profileId);
+      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(profileId)
+        && isValidBusinessProfile(incoming())
+        && incoming().updated_at == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(profileId)
+        && isValidBusinessProfile(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['logo_path', 'logo_url', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'app_title',
+            'nome_fantasia',
+            'razao_social',
+            'cnpj',
+            'inscricao_municipal',
+            'telefone',
+            'email',
+            'cep',
+            'rua',
+            'numero',
+            'complemento',
+            'bairro',
+            'cidade',
+            'uf',
+            'logo_path',
+            'logo_url',
+            'nfse_whatsapp_target',
+            'nfse_message_template',
+            'whatsapp_webhook_url',
+            'default_das_amount',
+            'default_das_due_day',
+            'theme',
+            'updated_at'
+          ])
+        );
+      allow delete: if isOwner(userId) && isValidId(profileId);
+    }
+
+    match /users/{userId}/nfse_requests/{requestId} {
+      allow get: if isOwner(userId) && isValidId(requestId);
+      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(requestId)
+        && isValidNfseRequest(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(requestId)
+        && isValidNfseRequest(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at']);
+      allow delete: if isOwner(userId) && isValidId(requestId);
+    }
+
+    match /users/{userId}/das_payments/{paymentId} {
+      allow get: if isOwner(userId) && isValidId(paymentId);
+      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(paymentId)
+        && isValidDasPayment(incoming())
+        && incoming().updated_at == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(paymentId)
+        && isValidDasPayment(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().ano == existing().ano
+        && incoming().mes == existing().mes
+        && incoming().competencia == existing().competencia
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pago_em', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['valor', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['guia_path', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['comprovante_path', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'valor',
+            'vencimento',
+            'codigo_barras_ou_pix',
+            'observacoes',
+            'updated_at'
+          ])
+        );
+      allow delete: if isOwner(userId) && isValidId(paymentId);
+    }
+
+    match /users/{userId}/quotes/{quoteId} {
+      allow get: if isOwner(userId) && isValidId(quoteId);
+      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(quoteId)
+        && isValidQuote(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(quoteId)
+        && isValidQuote(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().numero == existing().numero
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'cliente_nome',
+            'cliente_documento',
+            'cliente_telefone',
+            'cliente_email',
+            'cliente_endereco',
+            'descricao',
+            'valor_total',
+            'desconto',
+            'validade_dias',
+            'condicoes_pagamento',
+            'prazo_execucao',
+            'updated_at'
+          ])
+        );
+      allow delete: if isOwner(userId) && isValidId(quoteId);
+    }
+
+    match /users/{userId}/das_files/{fileId} {
+      allow get: if isOwner(userId) && isValidId(fileId);
+      allow list: if isOwner(userId) && resource.data.user_id == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(fileId)
+        && isValidDasFile(incoming())
+        && incoming().created_at == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(fileId);
+    }
+  }
+}
